@@ -83,11 +83,10 @@ class SyncService {
   }
 
   /// Downloads files in [manifest] that are missing or older than the server
-  /// copy.  Updates [onProgress]/[onProgressCount] as it goes.
+  /// copy.  Updates [onProgressCount] as it goes.
   /// Returns the number of newly downloaded files.
   static Future<int> _syncManifest(
     List<Map<String, dynamic>> manifest, {
-    void Function(String message)? onProgress,
     void Function(int current, int total)? onProgressCount,
     bool Function()? isCancelled,
   }) async {
@@ -110,8 +109,7 @@ class SyncService {
       }
 
       if (needsDownload) {
-        onProgress?.call('Downloading $relPath …');
-        final resp = await ApiService.downloadFile(relPath);
+          final resp = await ApiService.downloadFile(relPath);
         if (resp.statusCode == 200) {
           await localFile.parent.create(recursive: true);
           // Write to a temp file first so an interrupted download never
@@ -130,14 +128,12 @@ class SyncService {
   /// Syncs all output files from the server.
   /// On web this is a no-op (audio is always streamed from the server).
   static Future<int> syncFromServer({
-    void Function(String message)? onProgress,
     void Function(int current, int total)? onProgressCount,
     bool Function()? isCancelled,
   }) async {
     if (kIsWeb) return 0;
     final manifest = await ApiService.getSyncManifest();
     return _syncManifest(manifest,
-        onProgress: onProgress,
         onProgressCount: onProgressCount,
         isCancelled: isCancelled);
   }
@@ -146,26 +142,13 @@ class SyncService {
   /// On web this is a no-op (audio streamed directly from server).
   static Future<int> syncLesson(
     String base, {
-    void Function(String message)? onProgress,
     void Function(int current, int total)? onProgressCount,
     bool Function()? isCancelled,
   }) async {
     if (kIsWeb) return 0;
     final manifest = await ApiService.getLessonManifest(base);
     return _syncManifest(manifest,
-        onProgress: onProgress,
         onProgressCount: onProgressCount,
         isCancelled: isCancelled);
-  }
-
-  /// Lists locally cached lesson mp3 files. Returns empty list on web.
-  static Future<List<FileSystemEntity>> listLocalMp3s() async {
-    if (kIsWeb) return [];
-    final dir = await _localOutputDir();
-    if (!await dir.exists()) return [];
-    return dir
-        .listSync(recursive: true)
-        .where((e) => e.path.endsWith('.mp3'))
-        .toList();
   }
 }

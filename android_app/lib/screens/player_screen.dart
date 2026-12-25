@@ -5,14 +5,21 @@ import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../services/api_service.dart';
+import '../services/app_settings.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_manager.dart';
 import '../services/sync_service.dart';
 import '../l10n/app_localizations.dart';
+import '../theme.dart';
+import '../utils/lesson_info.dart';
+import '../widgets/app_page.dart';
+import '../widgets/score_bar.dart';
+import '../widgets/status_banners.dart';
+import '../widgets/text_size_menu.dart';
 import 'drive_mode_screen.dart';
 
-/// Synthetic tab name for the "Input Diary" view (no audio).
-const _kInputDiaryTab = 'Input Diary';
+/// What starts again when it has finished playing.
+enum _Repeat { off, block, lesson }
 
 class PlayerScreen extends StatefulWidget {
   final Map<String, dynamic> lesson;
@@ -35,32 +42,27 @@ class _PlayerScreenState extends State<PlayerScreen> {
 
   late final AudioPlayer _player;
   bool _audioReady = false;
+  bool _audioLoading = true;
   StreamSubscription<Duration>? _positionSub;
 
-  /// All tab names: TPRS variants + synthetic "Input Diary" at the end.
-  late List<String> _tabNames;
-  late String _currentTab;
+  /// Variant names in canonical order.
+  late List<String> _variantNames;
+  late String _currentVariant;
   late Map<String, dynamic> _variants;
   String _kwQuestion = 'SPØRSMÅL:';
   String _kwAnswer = 'SVAR:';
 
-  // Input Diary state
-  String _diaryContent = '';
-  bool _diaryLoading = false;
-  String? _lessonDate; // YYYY-MM-DD extracted from base name
+  String? _lessonDate; // YYYY-MM-DD
 
-  // Font size
-  double _fontSize = 14.0;
-  static const List<double> _fontSizes = [12.0, 14.0, 16.0, 20.0];
+  /// The whole day as the server sent it, with all variants.
+  Map<String, dynamic>? _dayData;
 
-  // Loop
-  bool _loopEnabled = false;
-  // Block repeat
-  bool _loopBlock = false;
+  /// Shows the diary text instead of the lesson.
+  bool _showDiary = false;
+
+  _Repeat _repeat = _Repeat.off;
   // Auto-cycle through all variants when playback completes
   bool _cycleVariants = false;
-  // Guard: prevent _onPlaybackCompleted from firing multiple times per completion
-  bool _cycleTriggered = false;
   // Drive Mode
   bool _driveModeAvailable = false;
   int _driveModePauseMs = 600;
@@ -91,33 +93,29 @@ class _PlayerScreenState extends State<PlayerScreen> {
   // Translation toggle — set of entry indices whose translation is revealed
   final Set<int> _expandedTranslations = {};
 
-  // Scoring state
-  int? _scoredSentenceIndex;
+  // The score buttons are for this entry: the last one that was heard.
+  int _scoreTarget = -1;
+  final Set<int> _scoredEntries = {};
 
   @override
   void initState() {
     super.initState();
     _player = AudioPlayer();
     _variants = widget.lesson['variants'] as Map<String, dynamic>? ?? {};
-    // Sort tabs into canonical order; append Input Diary at the end.
-    final orderedVariants =
-        _kCanonicalOrder.where((v) => _variants.containsKey(v)).toList();
-    final extras =
-        _variants.keys.where((v) => !_kCanonicalOrder.contains(v)).toList();
-    _tabNames = [...orderedVariants, ...extras, _kInputDiaryTab];
-    _currentTab = _tabNames.isNotEmpty ? _tabNames.first : _kInputDiaryTab;
+    _variantNames = [
+      ..._kCanonicalOrder.where(_variants.containsKey),
+      ..._variants.keys.where((v) => !_kCanonicalOrder.contains(v)),
+    ];
+    _currentVariant = _variantNames.isEmpty ? '' : _variantNames.first;
+    _lessonDate = lessonDate(widget.lesson);
 
-    // Prefer date field from server; fall back to parsing base name.
-    final base = widget.lesson['base'] as String? ?? '';
-    _lessonDate = widget.lesson['date'] as String? ??
-        RegExp(r'TPRS_(\d{4}-\d{2}-\d{2})').firstMatch(base)?.group(1);
+    _loadPreferences().then((_) {
+      if (mounted) _loadVariant(_currentVariant);
+    });
 
-    _loadKeywords().then((_) {
-      if (_currentTab != _kInputDiaryTab) {
-        _loadVariant(_currentTab);
-      } else {
-        _loadDiaryContent();
-      }
+    // Reports a completion once, unlike a StreamBuilder that is rebuilt.
+    _player.processingStateStream.distinct().listen((state) {
+      if (state == ProcessingState.completed) _onPlaybackCompleted();
     });
 
     SyncManager.instance.addListener(_onSyncChanged);
@@ -127,49 +125,47 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (!SyncManager.instance.isSyncing && mounted) {
       // After sync completes: only try to load audio if it wasn't ready.
       // Never reload or clear entries — they are still valid from the initial load.
-      if (_currentTab != _kInputDiaryTab && !_audioReady) {
-        _tryLoadAudio(_currentTab);
-      }
+      if (!_audioReady) _tryLoadAudio(_currentVariant);
     }
   }
 
   /// Attempt to load audio for [variantName] without touching text entries.
   Future<void> _tryLoadAudio(String variantName) async {
-    if (variantName.isEmpty || variantName == _kInputDiaryTab) return;
     final filename = _variants[variantName] as String? ?? '';
-    if (filename.isEmpty) return;
-    final relPath = 'TPRS/$filename';
-
-    // On Android: check local cache exists before loading.
-    if (!kIsWeb) {
-      final mp3Path = await SyncService.localPath(relPath);
-      final audioFile = File(mp3Path);
-      if (!await audioFile.exists()) return;
+    var ready = false;
+    if (filename.isNotEmpty) {
+      final relPath = 'TPRS/$filename';
+      try {
+        // On Android: only a file that was downloaded can be played.
+        if (kIsWeb || await File(await SyncService.localPath(relPath)).exists()) {
+          final uri = await SyncService.audioUri(relPath);
+          if (variantName != _currentVariant) return;
+          await _player.setAudioSource(AudioSource.uri(uri));
+          ready = true;
+        }
+      } catch (e) {
+        debugPrint('[PlayerScreen] cannot load $relPath: $e');
+      }
     }
-
-    bool audioSet = false;
-    try {
-      final uri = await SyncService.audioUri(relPath);
-      await _player.setAudioSource(AudioSource.uri(uri));
-      audioSet = true;
-    } catch (_) {}
-    if (audioSet && mounted) {
-      setState(() => _audioReady = true);
-      _startPositionListener();
-    }
+    if (!mounted || variantName != _currentVariant) return;
+    setState(() {
+      _audioReady = ready;
+      _audioLoading = false;
+    });
+    if (ready) _startPositionListener();
   }
 
-  Future<void> _loadKeywords() async {
+  Future<void> _loadPreferences() async {
     final prefs = await SharedPreferences.getInstance();
-    final loopDefault = prefs.getBool('lesson_loop_default') ?? false;
+    if (!mounted) return;
     setState(() {
       _kwQuestion = prefs.getString('tprs_question') ?? 'SPØRSMÅL:';
       _kwAnswer = prefs.getString('tprs_answer') ?? 'SVAR:';
-      _fontSize = prefs.getDouble('player_font_size') ?? 14.0;
-      _loopEnabled = loopDefault;
       _cycleVariants = prefs.getBool('lesson_cycle_variants') ?? false;
     });
-    _player.setLoopMode(_loopEnabled ? LoopMode.one : LoopMode.off);
+    if (prefs.getBool('lesson_loop_default') ?? false) {
+      _setRepeat(_Repeat.lesson);
+    }
     // Fire-and-forget: config is only needed for Drive Mode; must not block
     // text loading (which hits local SQLite cache and should be instant).
     _fetchAppConfig();
@@ -190,108 +186,74 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
   }
 
-  void _cycleFontSize() async {
-    final idx = _fontSizes.indexOf(_fontSize);
-    final next = _fontSizes[(idx + 1) % _fontSizes.length];
-    setState(() => _fontSize = next);
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setDouble('player_font_size', next);
+  void _setRepeat(_Repeat value) {
+    setState(() => _repeat = value);
+    _player.setLoopMode(
+        value == _Repeat.lesson ? LoopMode.one : LoopMode.off);
+    if (value == _Repeat.block && _activeEntryIndex >= 0) {
+      _scrollToSentence(_activeEntryIndex);
+    }
   }
 
-  void _toggleLoop() {
-    setState(() => _loopEnabled = !_loopEnabled);
-    _player.setLoopMode(_loopEnabled ? LoopMode.one : LoopMode.off);
-  }
-
-  Future<void> _trackLessonPlay() async {
-    if (_lessonDate == null) return;
-
-    final timestamp = DateTime.now().toUtc().toIso8601String();
-
-    // Save locally first (offline support)
-    try {
-      await LocalDbService.saveLessonLastReviewed(_lessonDate!, timestamp);
-    } catch (_) {}
-
-    // Update server in background
-    ApiService.updateLessonLastReviewed(_lessonDate!).catchError((_) {
-      // Will sync later when online
-      return <String, dynamic>{};
-    });
+  void _trackLessonPlay() {
+    final date = _lessonDate;
+    if (date != null) SyncManager.instance.recordLessonPlay(date);
   }
 
   Future<void> _loadVariant(String variantName) async {
-    if (variantName.isEmpty || variantName == _kInputDiaryTab) return;
-
-    await _player.stop();
     setState(() {
+      _currentVariant = variantName;
       _audioReady = false;
-      _cycleTriggered = false;
-      _activeEntryIndex = -1;
-      _activeQaIndex = -1;
-      _activeIsQuestion = false;
-      _stickyQaIndex = -1;
-      _stickyIsQuestion = false;
-      _stickyEntryIndex = -1;
+      _audioLoading = true;
+      _scoreTarget = -1;
+      _expandedTranslations.clear();
     });
+    _positionSub?.cancel();
+    if (_dayData == null) {
+      _loadDay();
+    } else {
+      _applyEntries();
+    }
+    await _player.stop();
 
-    // Load audio (best-effort — file may not be synced yet).
+    // Best effort: the file may not be downloaded yet.
     await _tryLoadAudio(variantName);
-
-    // Fetch structured entries (timings + translations).
-    // Strategy: load from day_cache SQLite immediately (instant, offline),
-    // then fetch full day data from the API in the background and update cache.
-    if (_lessonDate != null) {
-      final variantKey = _variantToApiKey(variantName);
-
-      // Local-first: instant display from day_cache SQLite.
-      await _loadEntriesFromDayCache(variantKey);
-
-      // Background API refresh — fetches full day data and updates day_cache.
-      ApiService.getDayData(_lessonDate!).then((dayData) {
-        if (mounted) {
-          LocalDbService.saveDayCache(_lessonDate!, dayData).catchError((_) {});
-          _applyEntriesFromDayData(dayData, variantKey);
-        }
-      }).catchError((_) {
-        // Server unreachable — local cache already shown, nothing to do.
-        debugPrint(
-            '[PlayerScreen] Offline mode active: relying completely on local SQLite cache.');
-      });
-    }
   }
 
-  /// Load entries for [variantKey] from the local day_cache SQLite table.
-  /// On web there is no local cache — this is skipped and the server
-  /// data (already loaded via the API) is used instead.
-  Future<void> _loadEntriesFromDayCache(String variantKey) async {
-    if (_lessonDate == null || kIsWeb) return;
+  /// Shows the lesson's text from the device at once, then from the server.
+  Future<void> _loadDay() async {
+    final date = _lessonDate;
+    if (date == null) return;
     try {
-      final dayData = await LocalDbService.getDayCache(_lessonDate!);
-      if (dayData == null) return;
-      _applyEntriesFromDayData(dayData, variantKey);
-    } catch (e, st) {
-      debugPrint('_loadEntriesFromDayCache error: $e\n$st');
+      _setDay(await LocalDbService.getDayCache(date));
+    } catch (e) {
+      debugPrint('[PlayerScreen] unreadable day cache: $e');
+    }
+    try {
+      final day = await ApiService.getDayData(date);
+      await LocalDbService.saveDayCache(date, day);
+      _setDay(day);
+    } catch (e) {
+      debugPrint('[PlayerScreen] server unreachable, using the cache: $e');
     }
   }
 
-  /// Extract and apply entries for [variantKey] from a full Day object.
-  void _applyEntriesFromDayData(
-      Map<String, dynamic> dayData, String variantKey) {
-    final rawEntries = (dayData['entries'] as List?) ?? [];
-    final entries = rawEntries
-        .map((e) {
-          final em = e as Map<String, dynamic>;
+  void _setDay(Map<String, dynamic>? day) {
+    if (!mounted || day == null) return;
+    _dayData = day;
+    _applyEntries();
+  }
+
+  /// Takes the entries of the current variant out of the day.
+  void _applyEntries() {
+    final variantKey = _variantToApiKey(_currentVariant);
+    final entries = [
+      for (final em in (_dayData?['entries'] as List? ?? [])
+          .cast<Map<String, dynamic>>())
+        () {
           final lessonsMap = em['lessons'] as Map<String, dynamic>? ?? {};
-
-          // Locate the key case-insensitively so that both
-          // capitalized and lowercased API schemas match smoothly.
-          final matchingKey = lessonsMap.keys.firstWhere(
-            (k) => k.toLowerCase() == variantKey.toLowerCase(),
-            orElse: () => variantKey,
-          );
-          final lesson = lessonsMap[matchingKey] as Map<String, dynamic>? ?? {};
-
+          final lesson =
+              lessonsMap[variantKey] as Map<String, dynamic>? ?? {};
           return <String, dynamic>{
             'index': em['index'],
             'sentence': lesson['sentence'] ?? '',
@@ -304,24 +266,17 @@ class _PlayerScreenState extends State<PlayerScreen> {
                 em['output_language_translation'] ?? '',
             'audio_timing': lesson['audio_timing'],
             'qa': lesson['qa'] ?? [],
-            'reviewing': (em['lessons'] as Map<String, dynamic>?)?['reviewing'],
           };
-        })
-        .cast<Map<String, dynamic>>()
-        .toList();
-
-    if (mounted && entries.isNotEmpty) {
-      _applyEntries(entries);
-    }
-  }
-
-  void _applyEntries(List<Map<String, dynamic>> entries) {
+        }(),
+    ];
     setState(() {
       _sentenceEntries = entries;
-      _expandedTranslations.clear();
       _activeEntryIndex = -1;
       _activeQaIndex = -1;
       _activeIsQuestion = false;
+      _stickyQaIndex = -1;
+      _stickyIsQuestion = false;
+      _stickyEntryIndex = -1;
       _sentenceKeys.clear();
       _qaKeys.clear();
       for (var i = 0; i < entries.length; i++) {
@@ -409,18 +364,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
         );
       }
 
-      // Re-sync this day's entries to get the new audio paths.
-      if (_lessonDate != null) {
-        try {
-          final variantKey = _variantToApiKey(_currentTab);
-          final data = await ApiService.getDayData(_lessonDate!);
-          if (mounted) {
-            _applyEntriesFromDayData(data, variantKey);
-            await LocalDbService.saveDayCache(_lessonDate!, data)
-                .catchError((_) {});
-          }
-        } catch (_) {}
-      }
+      // Get the new audio paths.
+      await _loadDay();
     }
 
     if (!mounted || _sentenceEntries.isEmpty) return;
@@ -431,7 +376,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
     }
 
     // Navigate to Drive Mode screen
-    final variantKey = _variantToApiKey(_currentTab);
+    final variantKey = _variantToApiKey(_currentVariant);
     if (!mounted) return;
     Navigator.push(
       context,
@@ -439,7 +384,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
         builder: (_) => DriveModeScreen(
           entries: List.unmodifiable(_sentenceEntries),
           variantKey: variantKey,
-          lessonTitle: widget.lesson['display'] as String? ?? '',
+          lessonTitle: _title,
           pauseMs: _driveModePauseMs,
           lessonDate: _lessonDate,
         ),
@@ -497,22 +442,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
       if (!mounted) return;
       final ms = pos.inMilliseconds;
 
-      // Block repeat: if enabled, loop the current active entry block
-      if (_loopBlock && _activeEntryIndex >= 0) {
+      // Block repeat: go back when the current block has finished.
+      if (_repeat == _Repeat.block && _activeEntryIndex >= 0) {
         final span = _entrySpans[_activeEntryIndex];
         if (span != null && ms >= span['end']!) {
-          _player.seek(Duration(milliseconds: span['start']!));
-          // Immediately update cursor and scroll to first sentence in block
-          setState(() {
-            _activeEntryIndex = _activeEntryIndex;
-            _activeQaIndex = -1;
-            _activeIsQuestion = false;
-            // Reset sticky state to ensure clean transition
-            _stickyQaIndex = -1;
-            _stickyIsQuestion = false;
-            _stickyEntryIndex = _activeEntryIndex;
-          });
-          _scrollToSentence(_activeEntryIndex);
+          _restartBlock(_activeEntryIndex);
           return;
         }
       }
@@ -577,6 +511,7 @@ class _PlayerScreenState extends State<PlayerScreen> {
           _activeEntryIndex = entryIdx;
           _activeQaIndex = qaIdx;
           _activeIsQuestion = isQ;
+          if (entryIdx >= 0) _scoreTarget = entryIdx;
         });
         // New sentence block → center on the sentence container
         if (entryIdx >= 0 && entryIdx != prevEntryIdx) {
@@ -650,17 +585,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     _scrollToSentence(target);
   }
 
-  void _toggleLoopBlock() {
-    setState(() => _loopBlock = !_loopBlock);
-    if (_loopBlock && _activeEntryIndex >= 0) {
-      setState(() {
-        _activeQaIndex = -1;
-        _activeIsQuestion = false;
-        _stickyQaIndex = -1;
-        _stickyIsQuestion = false;
-      });
-      _scrollToSentence(_activeEntryIndex);
-    }
+  void _restartBlock(int entryIndex) {
+    _player.seek(Duration(milliseconds: _entrySpans[entryIndex]!['start']!));
+    setState(() {
+      _activeQaIndex = -1;
+      _activeIsQuestion = false;
+      _stickyQaIndex = -1;
+      _stickyIsQuestion = false;
+      _stickyEntryIndex = entryIndex;
+    });
+    _scrollToSentence(entryIndex);
   }
 
   void _toggleCycleVariants() async {
@@ -670,101 +604,21 @@ class _PlayerScreenState extends State<PlayerScreen> {
   }
 
   Future<void> _onPlaybackCompleted() async {
-    if (!_cycleVariants || _cycleTriggered) return;
-    setState(() => _cycleTriggered = true);
-    final available =
-        _kCanonicalOrder.where((v) => _variants.containsKey(v)).toList();
-    if (available.isEmpty) return;
-    final currentIdx = available.indexOf(_currentTab);
-    if (currentIdx < 0 || currentIdx >= available.length - 1) {
+    if (!mounted) return;
+    // The last block can end together with the recording.
+    if (_repeat == _Repeat.block && _entrySpans.containsKey(_scoreTarget)) {
+      _restartBlock(_scoreTarget);
       return;
     }
-    final nextTab = available[currentIdx + 1];
-    setState(() => _currentTab = nextTab);
-    await _loadVariant(nextTab);
-    for (var i = 0; i < 50; i++) {
-      await Future.delayed(const Duration(milliseconds: 100));
-      if (_audioReady) break;
-    }
-    if (mounted && _audioReady) {
-      await _player.seek(Duration.zero);
-      await _player.play();
-    }
-  }
-
-  Future<void> _loadDiaryContent() async {
-    if (_lessonDate == null) {
-      setState(() => _diaryContent = '(No date found in lesson name)');
-      return;
-    }
-
-    if (_sentenceEntries.isNotEmpty) {
-      final buf = StringBuffer();
-      for (var i = 0; i < _sentenceEntries.length; i++) {
-        final s =
-            _sentenceEntries[i]['input_language_sentence'] as String? ?? '';
-        if (s.isNotEmpty) buf.writeln('${i + 1}. $s');
-      }
-      if (buf.isNotEmpty) {
-        setState(() => _diaryContent = buf.toString().trim());
-        return;
-      }
-    }
-
-    final base = widget.lesson['base'] as String? ?? '';
-
-    if (!kIsWeb) {
-      final cachePath =
-          await SyncService.localPath('TPRS/$base.diary_input.txt');
-      final cacheFile = File(cachePath);
-      if (await cacheFile.exists()) {
-        setState(() => _diaryContent = cacheFile.readAsStringSync());
-        return;
-      }
-    }
-
-    setState(() {
-      _diaryLoading = true;
-      _diaryContent = '';
-    });
-    try {
-      final firstVariant = _variants.keys.isNotEmpty
-          ? _variantToApiKey(_variants.keys.first)
-          : 'original';
-      final data =
-          await ApiService.getLessonEntries(_lessonDate!, firstVariant);
-      final entries =
-          (data['entries'] as List?)?.cast<Map<String, dynamic>>() ?? [];
-      final buf = StringBuffer();
-      for (var i = 0; i < entries.length; i++) {
-        final s = entries[i]['input_language_sentence'] as String? ?? '';
-        if (s.isNotEmpty) buf.writeln('${i + 1}. $s');
-      }
-      final content = buf.toString().trim();
-      if (content.isNotEmpty && !kIsWeb) {
-        final cachePath =
-            await SyncService.localPath('TPRS/$base.diary_input.txt');
-        final cacheFile = File(cachePath);
-        await cacheFile.parent.create(recursive: true);
-        await cacheFile.writeAsString(content);
-      }
-      if (mounted) {
-        setState(() => _diaryContent =
-            content.isNotEmpty ? content : '(No diary entries found)');
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() => _diaryContent =
-            'Could not load diary entry.\nTap sync or check server connection.\n\nError: $e');
-      }
-    } finally {
-      if (mounted) setState(() => _diaryLoading = false);
-    }
+    final next = _variantNames.indexOf(_currentVariant) + 1;
+    if (!_cycleVariants || next >= _variantNames.length) return;
+    await _loadVariant(_variantNames[next]);
+    if (mounted && _audioReady) _player.play();
   }
 
   void _triggerSync() {
-    final base = widget.lesson['base'] as String;
-    SyncManager.instance.syncLesson(base, date: _lessonDate);
+    SyncManager.instance
+        .syncLesson(widget.lesson['base'] as String? ?? '', date: _lessonDate);
   }
 
   @override
@@ -788,26 +642,16 @@ class _PlayerScreenState extends State<PlayerScreen> {
     if (_sentenceEntries.isNotEmpty) {
       return _buildStructuredContent();
     }
-    return Center(
-      child: Padding(
-        padding: const EdgeInsets.all(24),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.cloud_off, size: 48, color: Colors.grey),
-            const SizedBox(height: 12),
-            Text(
-              'Content not available.\nSync the lesson to view it offline.',
-              textAlign: TextAlign.center,
-              style: TextStyle(color: Colors.grey.shade600),
-            ),
-          ],
-        ),
-      ),
+    return EmptyState(
+      icon: Icons.menu_book_outlined,
+      message: AppLocalizations.of(context).contentNotAvailable,
     );
   }
 
   Widget _buildStructuredContent() {
+    final colors = AppColors.of(context);
+    final scheme = Theme.of(context).colorScheme;
+    final fontSize = 15 * AppSettings.instance.textScale;
     return SelectionArea(
       child: ListView.builder(
         controller: _scrollController,
@@ -818,12 +662,12 @@ class _PlayerScreenState extends State<PlayerScreen> {
           final isEntryActive = i == _activeEntryIndex;
           final isSentenceActive = isEntryActive && _activeQaIndex == -1;
           final isExpanded = _expandedTranslations.contains(i);
-          final isScored = i == _scoredSentenceIndex;
+          final isScored = _scoredEntries.contains(i);
           final sentence = entry['sentence'] as String? ?? '';
           final sentenceInput = entry['sentence_input'] as String? ?? '';
           final inputSentence =
               entry['input_language_sentence'] as String? ?? '';
-          final displayInput = (_currentTab.toLowerCase() != 'original' &&
+          final displayInput = (_currentVariant.toLowerCase() != 'original' &&
                   sentenceInput.isNotEmpty)
               ? sentenceInput
               : inputSentence;
@@ -836,10 +680,10 @@ class _PlayerScreenState extends State<PlayerScreen> {
             margin: const EdgeInsets.only(bottom: 16),
             decoration: isEntryActive
                 ? BoxDecoration(
-                    color: Colors.indigo.withValues(alpha: 0.1),
+                    color: scheme.primary.withValues(alpha: 0.1),
                     borderRadius: BorderRadius.circular(8),
                     border:
-                        Border.all(color: Colors.indigo.withValues(alpha: 0.3)),
+                        Border.all(color: scheme.primary.withValues(alpha: 0.35)),
                   )
                 : null,
             child: Column(
@@ -864,23 +708,23 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           child: Text(
                             sentence.isNotEmpty ? sentence : inputSentence,
                             style: TextStyle(
-                              color: const Color(0xFF3F51B5),
+                              color: colors.sentence,
                               fontWeight: isSentenceActive
                                   ? FontWeight.bold
                                   : FontWeight.normal,
-                              fontSize: _fontSize + 1,
+                              fontSize: fontSize + 1,
                             ),
                           ),
                         ),
                         Icon(
                           isExpanded ? Icons.visibility : Icons.visibility_off,
                           size: 16,
-                          color: Colors.grey.shade400,
+                          color: scheme.outline,
                         ),
                         if (isScored) ...[
                           const SizedBox(width: 4),
                           Icon(Icons.check_circle,
-                              size: 14, color: Colors.green.shade400),
+                              size: 14, color: colors.success),
                         ],
                       ],
                     ),
@@ -897,19 +741,18 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           Text(
                             displayInput,
                             style: TextStyle(
-                              fontSize: _fontSize - 1,
-                              color: Colors.grey.shade700,
-                              fontStyle: FontStyle.italic,
+                              fontSize: fontSize - 1,
+                              color: scheme.onSurfaceVariant,
                             ),
                           ),
-                        if (_currentTab.toLowerCase() == 'original' &&
+                        if (_currentVariant.toLowerCase() == 'original' &&
                             outputTranslation.isNotEmpty &&
                             outputTranslation != sentence)
                           Text(
                             outputTranslation,
                             style: TextStyle(
-                              fontSize: _fontSize - 1,
-                              color: Colors.teal.shade700,
+                              fontSize: fontSize - 1,
+                              color: colors.translation,
                             ),
                           ),
                       ],
@@ -939,13 +782,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                           child: Text(
                             '$_kwQuestion $question',
                             style: TextStyle(
-                              color: isQActive
-                                  ? const Color(0xFFBF360C)
-                                  : const Color(0xFFE65100),
+                              color: colors.question,
                               fontWeight: isQActive
                                   ? FontWeight.bold
                                   : FontWeight.normal,
-                              fontSize: _fontSize,
+                              fontSize: fontSize,
                             ),
                           ),
                         ),
@@ -955,9 +796,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             child: Text(
                               questionInput,
                               style: TextStyle(
-                                fontSize: _fontSize - 2,
-                                color: Colors.grey.shade500,
-                                fontStyle: FontStyle.italic,
+                                fontSize: fontSize - 2,
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -968,13 +808,11 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             child: Text(
                               '$_kwAnswer $answer',
                               style: TextStyle(
-                                color: isAActive
-                                    ? const Color(0xFF1B5E20)
-                                    : const Color(0xFF2E7D32),
+                                color: colors.answer,
                                 fontWeight: isAActive
                                     ? FontWeight.bold
                                     : FontWeight.normal,
-                                fontSize: _fontSize,
+                                fontSize: fontSize,
                               ),
                             ),
                           ),
@@ -985,9 +823,8 @@ class _PlayerScreenState extends State<PlayerScreen> {
                             child: Text(
                               answerInput,
                               style: TextStyle(
-                                fontSize: _fontSize - 2,
-                                color: Colors.grey.shade500,
-                                fontStyle: FontStyle.italic,
+                                fontSize: fontSize - 2,
+                                color: scheme.onSurfaceVariant,
                               ),
                             ),
                           ),
@@ -1004,481 +841,397 @@ class _PlayerScreenState extends State<PlayerScreen> {
     );
   }
 
-  // ── Scoring bar ───────────────────────────────────────────────────────────────
+  // ── Scoring ───────────────────────────────────────────────────────────────────
 
-  Widget _buildScoringBar() {
-    final total = _sentenceEntries.length;
-    final current = _activeEntryIndex + 1;
-    final buttons = <Map<String, dynamic>>[
-      {'label': 'Again', 'score': 0, 'color': Colors.red},
-      {'label': 'Hard', 'score': 2, 'color': Colors.orange},
-      {'label': 'Good', 'score': 3, 'color': Colors.blue},
-      {'label': 'Easy', 'score': 5, 'color': Colors.green},
-    ];
-    return Container(
-      color: Colors.grey.shade50,
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        children: [
-          Text(
-            '$current/$total',
-            style: TextStyle(fontSize: 11, color: Colors.grey.shade600),
-          ),
-          const SizedBox(width: 8),
-          ...buttons.map((t) {
-            final label = t['label'] as String;
-            final score = t['score'] as int;
-            final color = t['color'] as Color;
-            return Expanded(
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                child: OutlinedButton(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: color,
-                    side: BorderSide(color: color.withValues(alpha: 0.5)),
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    minimumSize: const Size(0, 32),
-                    textStyle: const TextStyle(fontSize: 11),
-                  ),
-                  onPressed: () => _scoreEntry(_activeEntryIndex, score),
-                  child: Text(label),
-                ),
-              ),
-            );
-          }),
-        ],
-      ),
+  Future<void> _scoreEntry(int score) async {
+    final date = _lessonDate;
+    if (date == null) return;
+    final l10n = AppLocalizations.of(context);
+    final target = _scoreTarget;
+    setState(() => _scoredEntries.add(target));
+    final outcome = await SyncManager.instance.submitScore(
+      date: date,
+      entryIndex: _sentenceEntries[target]['index'] as int? ?? target + 1,
+      score: score,
     );
+    if (!mounted || showScoreProblem(context, outcome)) return;
+    final days = outcome.intervalDays;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(days == null
+          ? l10n.markedScore(l10n.scoreLabel(score))
+          : l10n.markedScoreWithInterval(l10n.scoreLabel(score), days)),
+      duration: const Duration(seconds: 2),
+    ));
   }
 
-  Future<void> _scoreEntry(int entryIndex, int score) async {
-    if (_lessonDate == null) return;
-    final entry = _sentenceEntries[entryIndex];
-    final idx = (entry['index'] as int?) ?? entryIndex;
-
-    setState(() => _scoredSentenceIndex = entryIndex);
-
-    int localId = 0;
-    try {
-      localId = await LocalDbService.saveSrsScore(
-        date: _lessonDate!,
-        entryIndex: idx,
-        score: score,
-        synced: true,
-      );
-    } catch (_) {}
-
-    final savedId = localId;
-    ApiService.scoreEntry(_lessonDate!, idx, score).then((result) {
-      if (mounted) {
-        final reviewing = result['reviewing'] as Map<String, dynamic>?;
-        final intervalDays = reviewing?['interval_days'] as int?;
-        const scoreLabels = ['Again', '', 'Hard', 'Good', '', 'Easy'];
-        final scoreLabel =
-            score < scoreLabels.length ? scoreLabels[score] : '$score';
-        final days =
-            intervalDays != null ? ' — next in $intervalDays days' : '';
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Marked $scoreLabel$days'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    }).catchError((e) {
-      if (savedId > 0) LocalDbService.resetScoreSynced(savedId);
-      if (mounted) {
-        final isOffline = e is SocketException || e is TimeoutException;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(isOffline
-                ? 'Score saved (will sync when online)'
-                : 'Score saved locally — sync error: $e'),
-            duration: const Duration(seconds: 2),
-          ),
-        );
-      }
-    });
-  }
-
-  // ── Input Diary renderer ──────────────────────────────────────────────────────
+  // ── Diary text ────────────────────────────────────────────────────────────────
 
   Widget _buildDiaryContent() {
-    if (_diaryLoading) {
-      return const Center(child: CircularProgressIndicator());
-    }
-    if (_diaryContent.isEmpty) {
-      return Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Icon(Icons.menu_book_outlined, size: 48, color: Colors.grey),
-            const SizedBox(height: 12),
-            Text(
-              _lessonDate == null
-                  ? 'No date found in lesson name.'
-                  : 'No diary entry found for $_lessonDate.\nMake sure the server has this entry.',
-              textAlign: TextAlign.center,
-              style: const TextStyle(color: Colors.grey),
-            ),
-          ],
-        ),
+    final lines = [
+      for (final e in _sentenceEntries)
+        if ((e['input_language_sentence'] as String).isNotEmpty)
+          e['input_language_sentence'] as String
+    ];
+    if (lines.isEmpty) {
+      return EmptyState(
+        icon: Icons.menu_book_outlined,
+        message: AppLocalizations.of(context).contentNotAvailable,
       );
     }
-
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: SelectableText(
-        _diaryContent,
-        style:
-            TextStyle(fontSize: _fontSize, color: Colors.black87, height: 1.6),
+    return SelectionArea(
+      child: ListView.separated(
+        padding: const EdgeInsets.all(16),
+        itemCount: lines.length,
+        separatorBuilder: (_, __) => const SizedBox(height: 12),
+        itemBuilder: (_, i) => Text(
+          '${i + 1}. ${lines[i]}',
+          style: TextStyle(
+              fontSize: 15 * AppSettings.instance.textScale, height: 1.5),
+        ),
       ),
     );
   }
 
-  // ── build ─────────────────────────────────────────────────────────────────────
+  // ── Build ─────────────────────────────────────────────────────────────────────
+
+  String get _title {
+    final title = lessonTitle(widget.lesson);
+    return title.isEmpty ? (_lessonDate ?? '') : title;
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final l10n = AppLocalizations.of(context);
-    final title = widget.lesson['display'] as String? ?? '';
-    final isInputDiary = _currentTab == _kInputDiaryTab;
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: AppSettings.instance,
+        builder: (context, _) => Scaffold(
+          appBar: _buildAppBar(context),
+          body: ContentWidth(
+            child: Column(
+              children: [
+                const SyncBanner(),
+                if (_variantNames.isNotEmpty) _buildVariantPicker(),
+                Expanded(
+                  child:
+                      _showDiary ? _buildDiaryContent() : _buildTprsContent(),
+                ),
+              ],
+            ),
+          ),
+          bottomNavigationBar: _buildBottomBar(context),
+        ),
+      );
 
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(title, overflow: TextOverflow.ellipsis),
-        actions: [
-          IconButton(
-            tooltip: l10n.fontSizeTooltip(_fontSize.toStringAsFixed(0)),
-            icon: const Icon(Icons.text_fields),
-            onPressed: _cycleFontSize,
-          ),
-          IconButton(
-            tooltip: l10n.driveModeTooltip,
-            icon: const Icon(Icons.directions_car_outlined),
-            onPressed: _enterDriveMode,
-          ),
-          IconButton(
-            tooltip: _loopEnabled ? l10n.loopOn : l10n.loopOff,
-            icon: Icon(
-              _loopEnabled ? Icons.repeat_one : Icons.repeat,
-              color: _loopEnabled ? Colors.blue.shade400 : null,
+  /// A title bar that is as high as the whole title needs.
+  PreferredSizeWidget _buildAppBar(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
+    final theme = Theme.of(context);
+    final titleStyle = theme.textTheme.titleMedium!;
+    final dateStyle = theme.textTheme.bodySmall!
+        .copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final scaler = MediaQuery.textScalerOf(context);
+
+    // Next to the title: the back button, two actions and some space.
+    final width = MediaQuery.sizeOf(context).width - 56 - 2 * 48 - 24;
+    final painter = TextPainter(
+      text: TextSpan(text: _title, style: titleStyle),
+      textDirection: Directionality.of(context),
+      textScaler: scaler,
+    )..layout(maxWidth: width);
+    final height = painter.height + scaler.scale(dateStyle.fontSize!) * 1.5 + 16;
+    painter.dispose();
+
+    return AppBar(
+      leading: homeButton(context),
+      toolbarHeight: height < kToolbarHeight ? kToolbarHeight : height,
+      titleSpacing: 0,
+      title: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(_title,
+              style: titleStyle, softWrap: true, overflow: TextOverflow.visible),
+          if (lessonTitle(widget.lesson).isNotEmpty)
+            Text(formatDay(context, _lessonDate), style: dateStyle),
+        ],
+      ),
+      actions: [
+        IconButton(
+          tooltip: l10n.driveModeTooltip,
+          icon: const Icon(Icons.directions_car_outlined),
+          onPressed: _sentenceEntries.isEmpty ? null : _enterDriveMode,
+        ),
+        PopupMenuButton<VoidCallback>(
+          onSelected: (action) => action(),
+          itemBuilder: (context) => [
+            CheckedPopupMenuItem(
+              value: _toggleCycleVariants,
+              checked: _cycleVariants,
+              child: Text(l10n.settingsAutoCycleVariants),
             ),
-            onPressed: _toggleLoop,
+            if (!kIsWeb)
+              PopupMenuItem(
+                value: _triggerSync,
+                enabled: !SyncManager.instance.isSyncing,
+                child: Text(l10n.syncThisLesson),
+              ),
+            const PopupMenuDivider(),
+            ...textSizeMenuItems(context),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVariantPicker() {
+    final l10n = AppLocalizations.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
+      child: Row(
+        children: [
+          Expanded(
+            child: SegmentedButton<String>(
+              showSelectedIcon: false,
+              style: const ButtonStyle(
+                visualDensity: VisualDensity.compact,
+                padding: WidgetStatePropertyAll(
+                    EdgeInsets.symmetric(horizontal: 4)),
+              ),
+              segments: [
+                for (final name in _variantNames)
+                  ButtonSegment(
+                    value: name,
+                    label: Text(
+                      l10n.variantName(name),
+                      style: const TextStyle(fontSize: 12),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+              ],
+              selected: {_currentVariant},
+              onSelectionChanged: (selection) {
+                _showDiary = false;
+                _loadVariant(selection.first);
+              },
+            ),
           ),
           IconButton(
-            tooltip:
-                _cycleVariants ? 'Cycle variants: on' : 'Cycle variants: off',
-            icon: Icon(
-              Icons.playlist_play,
-              color: _cycleVariants ? Colors.blue.shade400 : null,
-            ),
-            onPressed: _toggleCycleVariants,
-          ),
-          ListenableBuilder(
-            listenable: SyncManager.instance,
-            builder: (_, __) {
-              final syncing = SyncManager.instance.isSyncing;
-              return IconButton(
-                tooltip: syncing ? 'Sync in progress…' : 'Sync this lesson',
-                icon: syncing
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 2, color: Colors.white))
-                    : const Icon(Icons.sync),
-                onPressed: syncing ? null : _triggerSync,
-              );
-            },
+            tooltip: l10n.showDiaryText,
+            isSelected: _showDiary,
+            icon: const Icon(Icons.menu_book_outlined),
+            selectedIcon: const Icon(Icons.menu_book),
+            onPressed: () => setState(() => _showDiary = !_showDiary),
           ),
         ],
       ),
-      body: Column(
-        children: [
-          ListenableBuilder(
-            listenable: SyncManager.instance,
-            builder: (_, __) {
-              final sync = SyncManager.instance;
-              if (!sync.isSyncing) return const SizedBox.shrink();
-              return Container(
-                color: Theme.of(context).colorScheme.primaryContainer,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          LinearProgressIndicator(
-                            value: sync.progress,
-                            minHeight: 4,
-                          ),
-                          const SizedBox(height: 2),
-                          Text(sync.message,
-                              style: const TextStyle(fontSize: 11),
-                              overflow: TextOverflow.ellipsis),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    if (sync.progress != null)
-                      Text(
-                        '${(sync.progress! * 100).round()}%',
-                        style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                            color: Theme.of(context).colorScheme.primary),
-                      ),
-                    const SizedBox(width: 4),
-                    TextButton(
-                      onPressed: sync.cancel,
-                      style: TextButton.styleFrom(
-                          padding: EdgeInsets.zero,
-                          minimumSize: const Size(48, 28)),
-                      child: const Text('Cancel',
-                          style: TextStyle(color: Colors.red)),
-                    ),
-                  ],
-                ),
-              );
-            },
-          ),
-          if (_tabNames.length > 1)
-            Container(
-              color: Colors.grey.shade50,
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              child: SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: SegmentedButton<String>(
-                  segments: _tabNames.map((v) {
-                    return ButtonSegment<String>(
-                      value: v,
-                      label: Text(v, style: const TextStyle(fontSize: 12)),
-                      icon: v == _kInputDiaryTab
-                          ? const Icon(Icons.menu_book_outlined, size: 14)
-                          : null,
-                    );
-                  }).toList(),
-                  onSelectionChanged: (sel) {
-                    final tab = sel.first;
-                    setState(() {
-                      _currentTab = tab;
-                      _audioReady = false;
-                      // REMOVED: _sentenceEntries = [];
-                      // REMOVED: _segments = [];
-                      // REMOVED: _entrySpans = {};
-                      // REMOVED: _expandedTranslations.clear();
-                      // REMOVED: _sentenceKeys.clear();
-                    });
+    );
+  }
 
-                    if (tab == _kInputDiaryTab) {
-                      _player.stop();
-                      _loadDiaryContent();
-                    } else {
-                      _loadVariant(tab);
-                    }
-                  },
-                  selected: {_currentTab},
-                ),
-              ),
-            ),
-          if (!isInputDiary)
-            Container(
-              color: Colors.grey.shade100,
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+  // ── Playback controls ─────────────────────────────────────────────────────────
+
+  Widget _buildBottomBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final count = _sentenceEntries.length;
+    final canScore =
+        _lessonDate != null && _scoreTarget >= 0 && _scoreTarget < count;
+    return Material(
+      color: scheme.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        // As high as its content: Scaffold would let it fill the screen.
+        child: Align(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: kContentWidth),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 4),
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 children: [
-                  StreamBuilder<Duration>(
-                    stream: _player.positionStream,
-                    builder: (_, posSnap) {
-                      return StreamBuilder<Duration?>(
-                        stream: _player.durationStream,
-                        builder: (_, durSnap) {
-                          final position = posSnap.data ?? Duration.zero;
-                          final duration = durSnap.data ?? Duration.zero;
-                          final progress = duration.inMilliseconds > 0
-                              ? position.inMilliseconds /
-                                  duration.inMilliseconds
-                              : 0.0;
-                          return Column(
-                            children: [
-                              Slider(
-                                value: progress.clamp(0.0, 1.0),
-                                onChanged: _audioReady
-                                    ? (v) => _player.seek(Duration(
-                                        milliseconds:
-                                            (v * duration.inMilliseconds)
-                                                .round()))
-                                    : null,
-                              ),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Text(_formatDuration(position)),
-                                  Text(_formatDuration(duration)),
-                                ],
-                              ),
-                            ],
-                          );
-                        },
-                      );
-                    },
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: l10n.previousBlock,
-                        icon: const Icon(Icons.skip_previous),
-                        onPressed: _audioReady && _entrySpans.isNotEmpty
-                            ? _prevBlock
-                            : null,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.replay_10),
-                        onPressed: _audioReady
-                            ? () => _player.seek(
-                                _player.position - const Duration(seconds: 10))
-                            : null,
-                      ),
-                      StreamBuilder<PlayerState>(
-                        stream: _player.playerStateStream,
-                        builder: (_, snap) {
-                          final state = snap.data;
-                          final playing = state?.playing ?? false;
-                          final completed = state?.processingState ==
-                              ProcessingState.completed;
-                          if (completed && _cycleVariants && _audioReady) {
-                            WidgetsBinding.instance.addPostFrameCallback((_) {
-                              _onPlaybackCompleted();
-                            });
-                          }
-                          return IconButton(
-                            iconSize: 48,
-                            icon: Icon(
-                              !_audioReady
-                                  ? Icons.play_circle_outline
-                                  : completed && !_cycleVariants
-                                      ? Icons.replay_circle_filled
-                                      : playing
-                                          ? Icons.pause_circle
-                                          : Icons.play_circle,
-                              color: !_audioReady ? Colors.grey : null,
-                            ),
-                            onPressed: !_audioReady
-                                ? () {
-                                    ScaffoldMessenger.of(context)
-                                        .showSnackBar(const SnackBar(
-                                      content: Text(
-                                          '⏳ Audio not downloaded yet — syncing now, please wait…'),
-                                      duration: Duration(seconds: 4),
-                                    ));
-                                    _triggerSync();
-                                  }
-                                : () async {
-                                    if (!playing && !completed) {
-                                      _trackLessonPlay();
-                                    }
-
-                                    if (completed) {
-                                      await _player.seek(Duration.zero);
-                                      await _player.play();
-                                    } else if (playing) {
-                                      await _player.pause();
-                                    } else {
-                                      await _player.play();
-                                    }
-                                  },
-                          );
-                        },
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.forward_10),
-                        onPressed: _audioReady
-                            ? () => _player.seek(
-                                _player.position + const Duration(seconds: 10))
-                            : null,
-                      ),
-                      IconButton(
-                        tooltip: l10n.nextBlock,
-                        icon: const Icon(Icons.skip_next),
-                        onPressed: _audioReady && _entrySpans.isNotEmpty
-                            ? _nextBlock
-                            : null,
-                      ),
-                    ],
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      IconButton(
-                        tooltip: _loopBlock
-                            ? 'Stop block repeat'
-                            : 'Repeat current block',
-                        icon: Icon(
-                          _loopBlock ? Icons.repeat_one : Icons.repeat,
-                          color: _loopBlock ? Colors.blue.shade400 : null,
+                  if (!_audioReady && !_audioLoading)
+                    _buildAudioMissing()
+                  else ...[
+                    Row(
+                      children: [
+                        SizedBox(
+                          width: 44,
+                          child: Text(
+                            canScore ? '${_scoreTarget + 1}/$count' : '–/$count',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
                         ),
-                        onPressed: _audioReady ? _toggleLoopBlock : null,
-                      ),
-                    ],
-                  ),
-                  if (!_audioReady)
-                    ListenableBuilder(
-                      listenable: SyncManager.instance,
-                      builder: (_, __) {
-                        final syncing = SyncManager.instance.isSyncing;
-                        return Container(
-                          margin: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 6),
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 14, vertical: 10),
-                          decoration: BoxDecoration(
-                            color:
-                                Colors.orange.shade900.withValues(alpha: 0.15),
-                            border: Border.all(
-                                color: Colors.orange.shade700, width: 1),
-                            borderRadius: BorderRadius.circular(8),
-                          ),
-                          child: Row(
-                            children: [
-                              syncing
-                                  ? const SizedBox(
-                                      width: 16,
-                                      height: 16,
-                                      child: CircularProgressIndicator(
-                                          strokeWidth: 2, color: Colors.orange))
-                                  : const Icon(Icons.sync_problem,
-                                      color: Colors.orange, size: 18),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  syncing
-                                      ? 'Downloading audio… please wait'
-                                      : 'Audio not downloaded — tap ▶ or sync ⟳ to download',
-                                  style: const TextStyle(
-                                      color: Colors.orange, fontSize: 13),
-                                ),
-                              ),
-                            ],
-                          ),
-                        );
-                      },
+                        Expanded(
+                          child:
+                              ScoreBar(onScore: canScore ? _scoreEntry : null),
+                        ),
+                      ],
                     ),
+                    _buildSeekBar(),
+                  ],
+                  _buildButtons(),
                 ],
               ),
             ),
-          if (_activeEntryIndex >= 0 && _sentenceEntries.isNotEmpty)
-            _buildScoringBar(),
-          Expanded(
-            child: isInputDiary ? _buildDiaryContent() : _buildTprsContent(),
           ),
-        ],
+        ),
       ),
+    );
+  }
+
+  Widget _buildAudioMissing() {
+    final l10n = AppLocalizations.of(context);
+    return ListenableBuilder(
+      listenable: SyncManager.instance,
+      builder: (_, __) => Notice(
+        kIsWeb
+            ? l10n.audioUnavailable
+            : SyncManager.instance.isSyncing
+                ? l10n.downloadingAudioWait
+                : l10n.audioNotDownloaded,
+        warning: true,
+      ),
+    );
+  }
+
+  Widget _buildSeekBar() {
+    final timeStyle = Theme.of(context).textTheme.bodySmall;
+    // The length can arrive while the position stands still.
+    return StreamBuilder<Duration?>(
+      stream: _player.durationStream,
+      builder: (_, durationSnapshot) => StreamBuilder<Duration>(
+        stream: _player.positionStream,
+        builder: (_, snapshot) {
+        final position = snapshot.data ?? Duration.zero;
+        final duration = durationSnapshot.data ?? Duration.zero;
+        final total = duration.inMilliseconds;
+        return Row(
+          children: [
+            Text(_formatDuration(position), style: timeStyle),
+            Expanded(
+              child: SizedBox(
+                height: 32,
+                child: Slider(
+                  value: total > 0
+                      ? (position.inMilliseconds / total).clamp(0.0, 1.0)
+                      : 0,
+                  onChanged: _audioReady
+                      ? (v) => _player.seek(
+                          Duration(milliseconds: (v * total).round()))
+                      : null,
+                ),
+              ),
+            ),
+            Text(_formatDuration(duration), style: timeStyle),
+          ],
+        );
+      },
+      ),
+    );
+  }
+
+  void _skip(int seconds) {
+    final target = _player.position + Duration(seconds: seconds);
+    final end = _player.duration ?? target;
+    _player.seek(target < Duration.zero
+        ? Duration.zero
+        : target > end
+            ? end
+            : target);
+  }
+
+  Widget _buildButtons() {
+    final l10n = AppLocalizations.of(context);
+    final hasBlocks = _audioReady && _entrySpans.isNotEmpty;
+    final (repeatIcon, repeatLabel, nextRepeat) = switch (_repeat) {
+      _Repeat.off => (Icons.repeat, l10n.repeatOff, _Repeat.block),
+      _Repeat.block => (Icons.repeat_one, l10n.repeatBlock, _Repeat.lesson),
+      _Repeat.lesson => (Icons.repeat_on, l10n.repeatLesson, _Repeat.off),
+    };
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        IconButton(
+          tooltip: l10n.previousBlock,
+          icon: const Icon(Icons.skip_previous),
+          onPressed: hasBlocks ? _prevBlock : null,
+        ),
+        IconButton(
+          tooltip: l10n.back10Seconds,
+          icon: const Icon(Icons.replay_10),
+          onPressed: _audioReady ? () => _skip(-10) : null,
+        ),
+        _buildPlayButton(),
+        IconButton(
+          tooltip: l10n.forward10Seconds,
+          icon: const Icon(Icons.forward_10),
+          onPressed: _audioReady ? () => _skip(10) : null,
+        ),
+        IconButton(
+          tooltip: l10n.nextBlock,
+          icon: const Icon(Icons.skip_next),
+          onPressed: hasBlocks ? _nextBlock : null,
+        ),
+        IconButton(
+          tooltip: repeatLabel,
+          icon: Icon(repeatIcon),
+          color: _repeat == _Repeat.off
+              ? null
+              : Theme.of(context).colorScheme.primary,
+          onPressed: () {
+            _setRepeat(nextRepeat);
+            // The icons are alike: say what the button does now.
+            final label = switch (nextRepeat) {
+              _Repeat.off => l10n.repeatOff,
+              _Repeat.block => l10n.repeatBlock,
+              _Repeat.lesson => l10n.repeatLesson,
+            };
+            ScaffoldMessenger.of(context)
+              ..hideCurrentSnackBar()
+              ..showSnackBar(SnackBar(
+                  content: Text(label),
+                  duration: const Duration(seconds: 1)));
+          },
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPlayButton() {
+    final l10n = AppLocalizations.of(context);
+    return StreamBuilder<PlayerState>(
+      stream: _player.playerStateStream,
+      builder: (_, snapshot) {
+        final state = snapshot.data;
+        final completed = state?.processingState == ProcessingState.completed;
+        final playing = (state?.playing ?? false) && !completed;
+        final missing = !_audioReady && !_audioLoading;
+        return IconButton.filled(
+          tooltip: missing && !kIsWeb
+              ? l10n.syncThisLesson
+              : playing
+                  ? l10n.pauseButton
+                  : l10n.playButton,
+          iconSize: 32,
+          icon: Icon(missing && !kIsWeb
+              ? Icons.download
+              : completed
+                  ? Icons.replay
+                  : playing
+                      ? Icons.pause
+                      : Icons.play_arrow),
+          onPressed: _audioReady
+              ? () async {
+                  if (playing) {
+                    await _player.pause();
+                    return;
+                  }
+                  _trackLessonPlay();
+                  if (completed) await _player.seek(Duration.zero);
+                  await _player.play();
+                }
+              : missing && !kIsWeb && !SyncManager.instance.isSyncing
+                  ? _triggerSync
+                  : null,
+        );
+      },
     );
   }
 }
@@ -1538,7 +1291,7 @@ class _DriveModeGeneratingDialogState
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
-      title: const Text('Generating Drive Mode audio\u2026'),
+      title: Text(AppLocalizations.of(context).driveModeGenerating),
       content: Column(
         mainAxisSize: MainAxisSize.min,
         children: [

@@ -86,22 +86,6 @@ class ApiService {
     await _expectOk(resp, 'Failed to trigger generation');
   }
 
-  static Future<Map<String, dynamic>> getGenerateStatus({int offset = 0}) async {
-    final base = await _baseUrl();
-    final headers = await _authHeaders();
-    final uri = Uri.parse('$base/api/generate/status').replace(
-      queryParameters: {'offset': '$offset'},
-    );
-    final resp = await http.get(uri, headers: headers).timeout(_timeout);
-    if (resp.statusCode != 200) return {'log': '', 'offset': offset, 'done': false};
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    return {
-      'log': data['log'] as String? ?? '',
-      'offset': data['offset'] as int? ?? offset,
-      'done': data['done'] as bool? ?? false,
-    };
-  }
-
   static Future<List<Map<String, dynamic>>> getLessons() async {
     final base = await _baseUrl();
     final headers = await _authHeaders();
@@ -196,7 +180,7 @@ class ApiService {
     await _expectOk(resp, 'Failed to start Drive Mode audio backfill');
   }
 
-  /// Poll the generate status endpoint for Drive Mode generation progress.
+  /// Log and progress of the running generation, from byte [offset] on.
   static Future<Map<String, dynamic>> pollGenerateStatus(int offset) async {
     final base = await _baseUrl();
     final headers = await _authHeaders();
@@ -208,24 +192,6 @@ class ApiService {
   }
 
   // ── Diary JSON / SRS endpoints ──────────────────────────────────────────────
-
-  /// Fetch all lesson entries (with audio timings) for a date + variant.
-  /// [date] in YYYY-MM-DD or YYYY/MM/DD format.
-  static Future<Map<String, dynamic>> getLessonEntries(
-      String date, String variant) async {
-    final base = await _baseUrl();
-    final headers = await _authHeaders();
-    // Normalise to YYYY/MM/DD for the URL
-    final dateFmt = date.replaceAll('/', '-');
-    final resp = await http
-        .get(
-          Uri.parse('$base/api/lessons/entries/$dateFmt/$variant'),
-          headers: headers,
-        )
-        .timeout(_timeout);
-    await _expectOk(resp, 'Failed to get lesson entries');
-    return jsonDecode(resp.body) as Map<String, dynamic>;
-  }
 
   /// Fetch the complete Day object for a given date (all variants, all entries, title, etc.).
   /// [date] in YYYY-MM-DD or YYYY/MM/DD format.
@@ -334,21 +300,6 @@ class ApiService {
     await _expectOk(resp, 'Failed to start full backfill');
   }
 
-  /// Get the last_reviewed timestamp for a specific lesson date
-  static Future<Map<String, dynamic>> getLessonLastReviewed(String date) async {
-    final base = await _baseUrl();
-    final headers = await _authHeaders();
-    final dateFmt = date.replaceAll('/', '-');
-    final resp = await http
-        .get(
-          Uri.parse('$base/api/lessons/last_reviewed/$dateFmt'),
-          headers: headers,
-        )
-        .timeout(_timeout);
-    await _expectOk(resp, 'Failed to get lesson last_reviewed');
-    return jsonDecode(resp.body) as Map<String, dynamic>;
-  }
-
   /// Update the last_reviewed timestamp for a specific lesson date
   static Future<Map<String, dynamic>> updateLessonLastReviewed(String date, {String? timestamp}) async {
     final base = await _baseUrl();
@@ -367,29 +318,54 @@ class ApiService {
     return jsonDecode(resp.body) as Map<String, dynamic>;
   }
 
-  /// Get recently studied lessons (by last_reviewed timestamp)
-  static Future<List<Map<String, dynamic>>> getRecentlyStudiedLessons({int limit = 10}) async {
-    final base = await _baseUrl();
-    final headers = await _authHeaders();
-    final uri = Uri.parse('$base/api/lessons/recently_studied').replace(
-      queryParameters: {'limit': '$limit'},
-    );
-    final resp = await http.get(uri, headers: headers).timeout(_timeout);
-    await _expectOk(resp, 'Failed to get recently studied lessons');
-    final data = jsonDecode(resp.body) as Map<String, dynamic>;
-    return List<Map<String, dynamic>>.from(data['lessons'] as List);
-  }
-
-  static Future<void> saveTrials(String date, List<String> trials) async {
+  /// Saves translation attempts.  [sentences] are the diary sentences that
+  /// they translate; it is null only for attempts queued by an older version.
+  static Future<void> saveTrials(
+      String date, List<String>? sentences, List<String> trials) async {
     final base = await _baseUrl();
     final headers = await _authHeaders();
     final resp = await http
         .post(
           Uri.parse('$base/api/diary/${Uri.encodeComponent(date)}/trials'),
           headers: headers,
-          body: jsonEncode({'trials': trials}),
+          body: jsonEncode({
+            if (sentences != null) 'sentences': sentences,
+            'trials': trials,
+          }),
         )
         .timeout(_timeout);
     await _expectOk(resp, 'Failed to save trials');
+  }
+
+  /// Every diary day, newest first: date, title, entry_count and has_lesson.
+  /// Throws a 404 [ApiException] when the server is older than the app.
+  static Future<List<Map<String, dynamic>>> getDiaryDays() async {
+    final base = await _baseUrl();
+    final headers = await _authHeaders();
+    final resp = await http
+        .get(Uri.parse('$base/api/diary/days'), headers: headers)
+        .timeout(_timeout);
+    await _expectOk(resp, 'Failed to get diary days');
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    return List<Map<String, dynamic>>.from(data['days'] as List);
+  }
+
+  /// Review totals, today's count, streak and score distribution.
+  static Future<Map<String, dynamic>> getReviewStats() async {
+    final base = await _baseUrl();
+    final headers = await _authHeaders();
+    final offset = DateTime.now().timeZoneOffset.inMinutes;
+    final resp = await http
+        .get(Uri.parse('$base/api/stats?utc_offset=$offset'), headers: headers)
+        .timeout(_timeout);
+    await _expectOk(resp, 'Failed to get statistics');
+    final data = jsonDecode(resp.body) as Map<String, dynamic>;
+    return {
+      ...data,
+      'distribution': <int, int>{
+        for (final e in (data['distribution'] as Map).entries)
+          int.parse(e.key as String): e.value as int,
+      },
+    };
   }
 }

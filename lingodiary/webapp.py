@@ -3,7 +3,7 @@ import logging
 import os
 import re
 import traceback
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from functools import wraps
 from pathlib import Path
@@ -55,6 +55,11 @@ JWT_EXPIRY_HOURS = 24 * 7  # 7 days
 
 # Bounded job queue — at most 2 queued jobs besides the one currently running.
 _job_queue: queue.Queue = queue.Queue(maxsize=2)
+
+# Lesson generations queued or running, per output folder.  output.log alone
+# can't tell: it keeps the previous run's finish marker until a new run starts.
+_active_generations: Counter = Counter()
+_active_generations_lock = Lock()
 
 
 class _OutputLogHandler(logging.FileHandler):
@@ -170,7 +175,7 @@ def get_mp3_variants(folder):
     return display_items
 
 
-_SYNC_SKIP_NAMES = {"diary.json", "segments.json"}
+_SYNC_SKIP_NAMES = {"diary.json", "segments.json", "reviews.jsonl"}
 
 
 def _is_within(path: str, root: str) -> bool:
@@ -451,9 +456,20 @@ def api_generate():
         except Exception:
             pass
 
+    def _run_and_release():
+        try:
+            _run()
+        finally:
+            with _active_generations_lock:
+                _active_generations[output_folder] -= 1
+
+    with _active_generations_lock:
+        _active_generations[output_folder] += 1
     try:
-        _job_queue.put_nowait(_run)
+        _job_queue.put_nowait(_run_and_release)
     except queue.Full:
+        with _active_generations_lock:
+            _active_generations[output_folder] -= 1
         return (
             jsonify(
                 {"ok": False, "error": "A job is already queued. Try again later."}
@@ -691,6 +707,9 @@ def api_backfill_drive_mode_audio(date: str | None = None):
 @app.route("/api/generate/status", methods=["GET"])
 @_jwt_required
 def api_generate_status():
+    # Read before the log, so running=False means the log below is complete.
+    with _active_generations_lock:
+        running = _active_generations[g.api_output_folder] > 0
     log_file = os.path.join(g.api_output_folder, "output.log")
     offset = _int_arg("offset", 0, 0, 2**40)
     chunk = ""
@@ -714,7 +733,9 @@ def api_generate_status():
     # "ERROR: Generation failed" is NOT terminal: the backfill steps still run
     # after it and the finish marker is always written last.
     done = "=== Generation finished ===" in chunk
-    return jsonify({"log": chunk, "offset": new_offset, "done": done})
+    return jsonify(
+        {"log": chunk, "offset": new_offset, "done": done, "running": running}
+    )
 
 
 @app.route("/api/lessons", methods=["GET"])
@@ -1002,6 +1023,7 @@ def api_lesson_score():
     the app replay offline reviews with the time they actually happened.
     """
     from lingodiary.diary_json import (
+        append_review,
         diary_lock,
         load_diary_json,
         save_diary_json,
@@ -1022,13 +1044,13 @@ def api_lesson_score():
     except (TypeError, ValueError):
         return jsonify({"error": "entry_index must be an integer"}), 400
 
-    scored_at = None
+    scored_at = received_at = datetime.now(timezone.utc)
     if data.get("scored_at"):
         scored_at = _parse_iso_utc(data["scored_at"])
         if scored_at is None:
             return jsonify({"error": "scored_at must be an ISO-8601 timestamp"}), 400
-        if scored_at > datetime.now(timezone.utc):
-            scored_at = None  # clock skew: never schedule from the future
+        # clock skew: never schedule from the future
+        scored_at = min(scored_at, received_at)
 
     date_slash = str(date).replace("-", "/")
     try:
@@ -1038,6 +1060,16 @@ def api_lesson_score():
                 diary, date_slash, entry_index, int(score), now=scored_at
             )
             save_diary_json(diary, g.api_json_diary_path)
+            try:
+                append_review(
+                    g.api_json_diary_path,
+                    date_slash,
+                    entry_index,
+                    int(score),
+                    scored_at,
+                )
+            except OSError as exc:  # the score itself is saved; don't make it retry
+                app.logger.warning(f"Could not append to the review log: {exc}")
         return jsonify({"ok": True, "reviewing": reviewing.to_dict()})
     except ValueError:
         return jsonify({"error": "Entry not found"}), 404
@@ -1110,6 +1142,44 @@ def api_home():
     )
 
 
+@app.route("/api/stats", methods=["GET"])
+@_jwt_required
+def api_stats():
+    """Review statistics.  ``utc_offset`` (minutes) sets where a day starts."""
+    from lingodiary.diary_json import compute_review_stats, load_diary_json
+
+    offset = _int_arg("utc_offset", 0, -14 * 60, 14 * 60)
+    try:
+        diary = load_diary_json(g.api_json_diary_path)
+        return jsonify(compute_review_stats(diary, g.api_json_diary_path, offset))
+    except Exception as exc:
+        app.logger.error(f"api_stats error: {exc}")
+        return jsonify({"error": "Could not compute statistics"}), 500
+
+
+@app.route("/api/diary/days", methods=["GET"])
+@_jwt_required
+def api_diary_days():
+    """Every diary day, newest first, without the sentences."""
+    from lingodiary.diary_json import load_diary_json
+
+    try:
+        diary = load_diary_json(g.api_json_diary_path)
+    except Exception as exc:
+        app.logger.error(f"api_diary_days error: {exc}")
+        return jsonify({"error": "Could not load diary"}), 500
+    days = [
+        {
+            "date": day.date.replace("/", "-"),
+            "title": day.title,
+            "entry_count": len(day.entries),
+            "has_lesson": bool(day.lesson_audio_paths),
+        }
+        for day in sorted(diary.diaries, key=lambda d: d.date, reverse=True)
+    ]
+    return jsonify({"days": days})
+
+
 @app.route("/api/sentences/due", methods=["GET"])
 @_jwt_required
 def api_sentences_due():
@@ -1119,9 +1189,12 @@ def api_sentences_due():
       limit  (int, default 20)  — max sentences to return
       variant (str, default "original") — which variant lesson to pull sentence/qa from
     """
-    from lingodiary.diary_json import load_diary_json, get_due_entries
-
-    from lingodiary.diary_json import VARIANTS
+    from lingodiary.diary_json import (
+        VARIANTS,
+        get_due_entries,
+        load_diary_json,
+        preview_intervals,
+    )
 
     limit = _int_arg("limit", 20, 1, 500)
     variant = request.args.get("variant", "original")
@@ -1151,6 +1224,7 @@ def api_sentences_due():
                 "audio_timing": vl.audio_timing.to_dict(),
                 "qa": [qa.to_dict() for qa in vl.qa],
                 "reviewing": entry.lessons.reviewing.to_dict(),
+                "next_intervals": preview_intervals(entry.lessons.reviewing),
             }
         )
     return jsonify({"sentences": sentences, "total": len(sentences)})
@@ -1256,7 +1330,10 @@ def api_add_diary_entry():
 @_jwt_required
 def api_save_trials(date):
     """Save user_trial_translation for each sentence of a day.
-    Body: {"trials": ["attempt1", "attempt2", ...]} in the day's display order.
+
+    Body: {"trials": [...], "sentences": [...]}.  ``sentences`` holds the diary
+    sentence each trial translates, so attempts land on the right entries when
+    the day already had others.  Without it, trials follow the display order.
     """
     from lingodiary.diary_json import (
         diary_lock,
@@ -1271,6 +1348,13 @@ def api_save_trials(date):
         return jsonify({"error": "trials list is required"}), 400
     if not all(isinstance(t, str) for t in trials):
         return jsonify({"error": "trials must be a list of strings"}), 400
+    texts = data.get("sentences")
+    if texts is not None and (
+        not isinstance(texts, list)
+        or len(texts) != len(trials)
+        or not all(isinstance(t, str) for t in texts)
+    ):
+        return jsonify({"error": "sentences must match trials one to one"}), 400
 
     try:
         datetime.strptime(date, "%Y-%m-%d")
@@ -1287,8 +1371,15 @@ def api_save_trials(date):
             day = get_day(diary_json, date.replace("-", "/"))
             if day is None:
                 return jsonify({"error": f"No diary entry for {date}"}), 404
-            for entry, trial in zip(day.entries, trials):
-                entry.user_trial_translation = trial
+            if texts is None:
+                for entry, trial in zip(day.entries, trials):
+                    entry.user_trial_translation = trial
+            else:
+                by_text = {t.strip(): trial for t, trial in zip(texts, trials)}
+                for entry in day.entries:
+                    trial = by_text.get(entry.input_language_sentence.strip())
+                    if trial:
+                        entry.user_trial_translation = trial
             save_diary_json(diary_json, json_path)
     except Exception as exc:
         app.logger.error(f"api_save_trials error: {exc}")

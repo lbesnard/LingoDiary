@@ -14,12 +14,13 @@ class LocalDbService {
     final path = join(await getDatabasesPath(), 'lingodiary.db');
     return openDatabase(
       path,
-      version: 4,
+      version: 5,
       onCreate: (db, version) async {
         await _createV1Tables(db);
         await _createV2Tables(db);
         await _createV3Tables(db);
         await _createV4Tables(db);
+        await _addV5Columns(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -30,6 +31,9 @@ class LocalDbService {
         }
         if (oldVersion < 4) {
           await _createV4Tables(db);
+        }
+        if (oldVersion < 5) {
+          await _addV5Columns(db);
         }
       },
     );
@@ -102,26 +106,24 @@ class LocalDbService {
     ''');
   }
 
+  static Future<void> _addV5Columns(Database db) async {
+    // The sentences that the attempts translate (null in older rows).
+    await db.execute(
+        'ALTER TABLE pending_trials ADD COLUMN sentences_json TEXT');
+    await db.execute('ALTER TABLE lessons_cache ADD COLUMN date TEXT');
+    await db.execute('ALTER TABLE lessons_cache ADD COLUMN srs_json TEXT');
+  }
+
   // ---- Diary ----
 
-  static Future<void> saveDiaryContent(String content) async {
+  static Future<void> queueDiaryEntry(
+      String date, List<String> sentences) async {
     final database = await db;
     await database.insert('diary_cache', {
-      'content': content,
+      'content': '[$date]\n${sentences.map((s) => '- $s').join('\n')}',
       'saved_at': DateTime.now().toIso8601String(),
       'synced': 0,
     });
-  }
-
-  static Future<String?> getLatestDiaryContent() async {
-    final database = await db;
-    final rows = await database.query(
-      'diary_cache',
-      orderBy: 'id DESC',
-      limit: 1,
-    );
-    if (rows.isEmpty) return null;
-    return rows.first['content'] as String?;
   }
 
   static Future<void> markDiarySynced(int id) async {
@@ -168,7 +170,9 @@ class LocalDbService {
         {
           'base': lesson['base'],
           'display': lesson['display'],
+          'date': lesson['date'],
           'variants_json': jsonEncode(lesson['variants']),
+          'srs_json': jsonEncode(lesson['srs']),
           'updated_at': DateTime.now().toIso8601String(),
         },
         conflictAlgorithm: ConflictAlgorithm.replace,
@@ -182,23 +186,27 @@ class LocalDbService {
     final List<Map<String, dynamic>> rows =
         await database.query('lessons_cache', orderBy: 'display DESC');
 
-    // Map the raw SQFlite rows to editable Maps and decode the JSON payload
-    return rows.map((row) {
-      final mutableMap = Map<String, dynamic>.from(row);
-
-      if (mutableMap['variants_json'] != null) {
-        try {
-          // Un-marshal the raw SQLite string back into a standard Dart Map structure
-          mutableMap['variants'] =
-              jsonDecode(mutableMap['variants_json'] as String);
-        } catch (_) {
-          mutableMap['variants'] = <String, dynamic>{};
-        }
+    dynamic decode(Object? json) {
+      if (json == null) return null;
+      try {
+        return jsonDecode(json as String);
+      } catch (_) {
+        return null;
       }
+    }
 
-      return mutableMap;
-    }).toList();
+    return [
+      for (final row in rows)
+        {
+          'base': row['base'],
+          'display': row['display'],
+          'date': row['date'],
+          'variants': decode(row['variants_json']) ?? <String, dynamic>{},
+          'srs': decode(row['srs_json']),
+        }
+    ];
   }
+
   // ---- Day cache ----
 
   static Future<void> saveDayCache(
@@ -226,12 +234,6 @@ class LocalDbService {
     } catch (_) {
       return null;
     }
-  }
-
-  static Future<List<String>> getAllCachedDates() async {
-    final database = await db;
-    final rows = await database.query('day_cache', columns: ['date']);
-    return rows.map((r) => r['date'] as String).toList();
   }
 
   // ---- Home cache ----
@@ -267,7 +269,6 @@ class LocalDbService {
     required String date,
     required int entryIndex,
     required int score,
-    bool synced = false,
   }) async {
     final database = await db;
     return database.insert('srs_scores', {
@@ -275,7 +276,7 @@ class LocalDbService {
       'entry_index': entryIndex,
       'score': score,
       'scored_at': DateTime.now().toIso8601String(),
-      'synced': synced ? 1 : 0,
+      'synced': 0,
     });
   }
 
@@ -287,12 +288,6 @@ class LocalDbService {
   static Future<void> markScoreSynced(int id) async {
     final database = await db;
     await database.update('srs_scores', {'synced': 1},
-        where: 'id = ?', whereArgs: [id]);
-  }
-
-  static Future<void> resetScoreSynced(int id) async {
-    final database = await db;
-    await database.update('srs_scores', {'synced': 0},
         where: 'id = ?', whereArgs: [id]);
   }
 
@@ -375,16 +370,16 @@ class LocalDbService {
     };
   }
 
-  /// Deletes all rows from all cache tables.
+  /// Clears the cache tables.  Input that has not reached the server is kept.
   static Future<void> clearAll() async {
     final database = await db;
-    await database.delete('diary_cache');
     await database.delete('lessons_cache');
     await database.delete('home_cache');
-    await database.delete('srs_scores');
-    await database.delete('lesson_last_reviewed');
     await database.delete('day_cache');
-    await database.delete('pending_trials');
+    await database.delete('diary_cache', where: 'synced = 1');
+    await database.delete('srs_scores', where: 'synced = 1');
+    await database.delete('lesson_last_reviewed', where: 'synced = 1');
+    await database.delete('pending_trials', where: 'synced = 1');
   }
 
   // ---- Lesson last_reviewed tracking ----
@@ -408,29 +403,22 @@ class LocalDbService {
     return database.query('lesson_last_reviewed', where: 'synced = 0');
   }
 
-  static Future<void> markLessonReviewSynced(String date) async {
+  /// The timestamp keeps a newer review of the same day in the queue.
+  static Future<void> markLessonReviewSynced(
+      String date, String timestamp) async {
     final database = await db;
     await database.update('lesson_last_reviewed', {'synced': 1},
-        where: 'date = ?', whereArgs: [date]);
-  }
-
-  static Future<List<Map<String, dynamic>>> getRecentlyStudiedLessons(
-      {int limit = 10}) async {
-    final database = await db;
-    return database.query(
-      'lesson_last_reviewed',
-      orderBy: 'last_reviewed DESC',
-      limit: limit,
-    );
+        where: 'date = ? AND last_reviewed = ?', whereArgs: [date, timestamp]);
   }
 
   // ---- Translation attempts ----
 
   static Future<void> savePendingTrials(
-      String date, List<String> trials) async {
+      String date, List<String> sentences, List<String> trials) async {
     final database = await db;
     await database.insert('pending_trials', {
       'date': date,
+      'sentences_json': jsonEncode(sentences),
       'trials_json': jsonEncode(trials),
       'synced': 0,
     });
@@ -444,6 +432,10 @@ class LocalDbService {
         .map((r) => {
               'id': r['id'] as int,
               'date': r['date'] as String,
+              'sentences': r['sentences_json'] == null
+                  ? null
+                  : (jsonDecode(r['sentences_json'] as String) as List)
+                      .cast<String>(),
               'trials': (jsonDecode(r['trials_json'] as String) as List)
                   .cast<String>(),
             })

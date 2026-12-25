@@ -2,6 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../services/local_db_service.dart';
 import '../l10n/app_localizations.dart';
+import '../theme.dart';
+import '../widgets/app_page.dart';
+import '../widgets/score_bar.dart';
 
 /// Review statistics and streak screen.
 class StatsScreen extends StatefulWidget {
@@ -15,12 +18,7 @@ class _StatsScreenState extends State<StatsScreen> {
   bool _loading = true;
   Map<String, dynamic> _stats = {};
 
-  static const _scoreColors = {
-    0: Colors.red,
-    2: Colors.orange,
-    3: Colors.blue,
-    5: Colors.green,
-  };
+  bool _unavailable = false;
 
   @override
   void initState() {
@@ -30,8 +28,13 @@ class _StatsScreenState extends State<StatsScreen> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final stats = await LocalDbService.getReviewStats();
-    if (mounted) setState(() { _stats = stats; _loading = false; });
+    try {
+      _stats = await LocalDbService.getReviewStats();
+      _unavailable = false;
+    } catch (_) {
+      _unavailable = true;
+    }
+    if (mounted) setState(() => _loading = false);
   }
 
   @override
@@ -39,6 +42,7 @@ class _StatsScreenState extends State<StatsScreen> {
     final l10n = AppLocalizations.of(context);
     return Scaffold(
       appBar: AppBar(
+        leading: homeButton(context),
         title: Text(l10n.statsTitle),
         actions: [
           IconButton(
@@ -48,8 +52,16 @@ class _StatsScreenState extends State<StatsScreen> {
           ),
         ],
       ),
-      body: _loading
+      body: ContentWidth(
+        child: _loading
           ? const Center(child: CircularProgressIndicator())
+          : _unavailable
+          ? EmptyState(
+              icon: Icons.cloud_off,
+              message: l10n.statsUnavailable,
+              action: FilledButton.tonal(
+                  onPressed: _load, child: Text(l10n.retryButton)),
+            )
           : RefreshIndicator(
               onRefresh: _load,
               child: ListView(
@@ -63,22 +75,15 @@ class _StatsScreenState extends State<StatsScreen> {
                 ],
               ),
             ),
+      ),
     );
   }
-
-  Map<int, String> _localScoreLabels(AppLocalizations l10n) => {
-    0: l10n.scoreAgain,
-    2: l10n.scoreHard,
-    3: l10n.scoreGood,
-    5: l10n.scoreEasy,
-  };
 
   Widget _buildStreakCard() {
     final l10n = AppLocalizations.of(context);
     final streak = _stats['streak'] as int? ?? 0;
     final today = _stats['today'] as int? ?? 0;
     return Card(
-      elevation: 3,
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
@@ -90,27 +95,12 @@ class _StatsScreenState extends State<StatsScreen> {
             const SizedBox(height: 4),
             Text(
               l10n.dayStreak,
-              style: TextStyle(fontSize: 16, color: Colors.grey.shade600),
+              style: TextStyle(
+                  fontSize: 16,
+                  color: Theme.of(context).colorScheme.onSurfaceVariant),
             ),
-            if (today > 0) ...[
-              const SizedBox(height: 12),
-              Chip(
-                label: Text(
-                  l10n.reviewedToday(today),
-                  style: const TextStyle(fontSize: 12),
-                ),
-                backgroundColor: Colors.green.shade100,
-              ),
-            ] else ...[
-              const SizedBox(height: 12),
-              Chip(
-                label: Text(
-                  l10n.noReviewsToday,
-                  style: const TextStyle(fontSize: 12),
-                ),
-                backgroundColor: Colors.grey.shade100,
-              ),
-            ],
+            const SizedBox(height: 12),
+            Text(today > 0 ? l10n.reviewedToday(today) : l10n.noReviewsToday),
           ],
         ),
       ),
@@ -146,7 +136,7 @@ class _StatsScreenState extends State<StatsScreen> {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          Text(label, style: TextStyle(color: Colors.grey.shade700)),
+          Text(label),
           Text(
             value,
             style: const TextStyle(fontWeight: FontWeight.w600),
@@ -180,10 +170,9 @@ class _StatsScreenState extends State<StatsScreen> {
               style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
             ),
             const SizedBox(height: 12),
-            ..._scoreColors.entries.map((entry) {
-              final score = entry.key;
-              final color = entry.value;
-              final label = _localScoreLabels(l10n)[score] ?? '$score';
+            ...kScores.map((score) {
+              final color = AppColors.of(context).score(score);
+              final label = l10n.scoreLabel(score);
               final count = dist[score] ?? 0;
               final fraction = total > 0 ? count / total : 0.0;
               return Padding(
@@ -200,10 +189,7 @@ class _StatsScreenState extends State<StatsScreen> {
                               fontWeight: FontWeight.w500,
                             )),
                         Text('$count (${(fraction * 100).round()}%)',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.grey.shade600,
-                            )),
+                            style: const TextStyle(fontSize: 12)),
                       ],
                     ),
                     const SizedBox(height: 2),
@@ -212,7 +198,7 @@ class _StatsScreenState extends State<StatsScreen> {
                       child: LinearProgressIndicator(
                         value: fraction,
                         minHeight: 8,
-                        backgroundColor: Colors.grey.shade200,
+                        backgroundColor: Theme.of(context).colorScheme.surfaceContainerHighest,
                         valueColor: AlwaysStoppedAnimation(color),
                       ),
                     ),

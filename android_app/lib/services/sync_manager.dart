@@ -3,8 +3,18 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'api_service.dart';
+import 'generation_manager.dart';
 import 'local_db_service.dart';
 import 'sync_service.dart';
+
+/// What a download is doing, or how the last one ended.
+enum SyncPhase { idle, preparing, downloading, cachingText, done, cancelled, failed }
+
+/// What became of a review score: on the server, waiting for a connection,
+/// or refused because the sentence no longer exists.
+enum ScoreStatus { sent, queued, rejected }
+
+typedef ScoreOutcome = ({ScoreStatus status, int? intervalDays});
 
 /// Global singleton that manages sync state across all screens.
 /// Start a sync from any screen; progress is visible app-wide.
@@ -12,17 +22,29 @@ class SyncManager extends ChangeNotifier {
   SyncManager._();
   static final instance = SyncManager._();
 
-  bool isSyncing = false;
   bool _cancelled = false;
-  bool _flushing = false;
   bool _cleanedUp = false;
-  double? progress; // null = indeterminate, 0.0–1.0 = determinate
-  String message = '';
-  int filesDownloaded = 0;
+
+  SyncPhase phase = SyncPhase.idle;
+  int current = 0;
+  int total = 0;
+  String error = '';
+  Timer? _dismissTimer;
+
+  bool get isSyncing =>
+      phase == SyncPhase.preparing ||
+      phase == SyncPhase.downloading ||
+      phase == SyncPhase.cachingText;
+
+  /// 0.0–1.0, or null while the amount of work is unknown.
+  double? get progress =>
+      phase == SyncPhase.downloading && total > 0 ? current / total : null;
 
   /// Whether the server is currently reachable.
   bool isOnline = false;
-  bool _wasOnline = false;
+
+  /// False until the first reachability check has finished.
+  bool connectionChecked = false;
   Timer? _connectivityTimer;
 
   /// Starts a periodic server-reachability check (every 15 s).
@@ -65,27 +87,27 @@ class SyncManager extends ChangeNotifier {
   }
 
   void _setOnline(bool value) {
-    _wasOnline = isOnline;
+    final changed = isOnline != value || !connectionChecked;
     isOnline = value;
-    if (_wasOnline != value) notifyListeners();
-    if (!_wasOnline && value) {
-      // Just came back online — flush pending queue then clean up old rows.
-      flushPending();
-    }
-    if (value && !_cleanedUp) {
+    connectionChecked = true;
+    if (changed) notifyListeners();
+    if (!value) return;
+    flushPending();
+    if (!_cleanedUp) {
       _cleanedUp = true;
       LocalDbService.cleanupOldSyncedRows();
     }
   }
 
-  void cancel() {
-    _cancelled = true;
-  }
+  // ── Outbox ──────────────────────────────────────────────────────────────────
 
-  /// True when the failure means the server can't be reached (retry later).
-  static bool _isNetworkError(Object e) {
+  /// True when sending the same thing again later can succeed: the server
+  /// can't be reached, is failing, or wants a new login.
+  static bool canRetry(Object e) {
     if (e is TimeoutException) return true;
-    if (e is ApiException) return e.statusCode >= 500 || e.statusCode == 401;
+    if (e is ApiException) {
+      return e.statusCode >= 500 || e.statusCode == 401 || e.statusCode == 429;
+    }
     // `http` wraps socket failures in a ClientException on some platforms.
     final text = e.toString();
     return text.contains('SocketException') ||
@@ -94,233 +116,222 @@ class SyncManager extends ChangeNotifier {
         text.contains('Failed host lookup');
   }
 
-  /// True when the server understood the request and rejected it for good
-  /// (e.g. 400/404), so retrying the same queued item can never succeed.
-  static bool _isPermanentRejection(Object e) =>
-      e is ApiException && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode != 401 && e.statusCode != 429;
+  Future<void>? _flush;
+  bool _flushAgain = false;
 
-  /// Flushes pending scores, diary entries, lesson reviews, and translation trials to the server.
-  /// Safe to call concurrently — a second call is ignored while one is running.
-  Future<void> flushPending() async {
-    if (_flushing) return;
-    _flushing = true;
-    // A user cancelling a download must not permanently disable the outbox.
-    if (!isSyncing) _cancelled = false;
-    try {
-      await _syncPendingLessonReviews();
-      await _syncPendingDiaryEntries();
-      await _syncPendingScores();
-      await _syncPendingTrials();
-    } finally {
-      _flushing = false;
+  /// Sends everything waiting in the outbox, oldest first.  A call while one is
+  /// running makes it look again, and completes when nothing is left to try.
+  Future<void> flushPending() {
+    final running = _flush;
+    if (running != null) {
+      _flushAgain = true;
+      return running;
     }
+    return _flush = _runFlush();
   }
 
-  Future<void> syncLesson(String base, {String? date}) async {
-    if (isSyncing) return;
-    _start('Loading manifest…');
+  Future<void> _runFlush() async {
     try {
-      await flushPending();
-      final count = await SyncService.syncLesson(
-        base,
-        onProgress: (msg) {
-          message = msg;
-          notifyListeners();
-        },
-        onProgressCount: (current, total) {
-          progress = total > 0 ? current / total : 1.0;
-          message = '$current / $total';
-          notifyListeners();
-        },
-        isCancelled: () => _cancelled,
-      );
-      filesDownloaded = count;
-      message = _cancelled ? 'Cancelled.' : 'Synced $count file(s) ✓';
-      progress = 1.0;
-      notifyListeners();
-
-      // After successful sync, populate day_cache if date is known
-      if (date != null && !_cancelled) {
-        try {
-          final dayData = await ApiService.getDayData(date);
-          await LocalDbService.saveDayCache(date, dayData);
-        } catch (_) {
-          // Non-fatal — lesson text will be loaded on next player open
-        }
-      }
+      do {
+        _flushAgain = false;
+        await _sendLessonReviews();
+        await _sendDiaryEntries();
+        await _sendScores();
+        await _sendTrials();
+      } while (_flushAgain);
     } catch (e) {
-      message = 'Sync failed: $e';
-      progress = null;
-      notifyListeners();
+      debugPrint('SyncManager: reading the outbox failed: $e');
     } finally {
-      isSyncing = false;
-      notifyListeners();
+      _flush = null;
     }
   }
 
-  Future<void> syncAll({void Function(String)? onProgress}) async {
-    if (isSyncing) return;
-    _start('Loading manifest…');
-    try {
-      await flushPending();
-      if (kIsWeb) {
-        // Web: audio streams directly from server, no local caching needed.
-        message = 'Web mode — audio streams from server ✓';
-        progress = 1.0;
-        notifyListeners();
-      } else {
-        final count = await SyncService.syncFromServer(
-          onProgress: (msg) {
-            message = msg;
-            notifyListeners();
-          },
-          onProgressCount: (current, total) {
-            progress = total > 0 ? current / total : 1.0;
-            message = '$current / $total';
-            notifyListeners();
-          },
-          isCancelled: () => _cancelled,
-        );
-        filesDownloaded = count;
-        message = _cancelled ? 'Cancelled.' : 'Synced $count file(s) ✓';
-        progress = 1.0;
-        notifyListeners();
-
-        // After successful sync, populate day_cache for all lessons
-        if (!_cancelled) {
-          try {
-            message = 'Caching lesson text…';
-            notifyListeners();
-            final lessons = await ApiService.getLessons();
-            for (final lesson in lessons) {
-              if (_cancelled) break;
-              final date = lesson['date'] as String?;
-              if (date == null || date.isEmpty) continue;
-              try {
-                final dayData = await ApiService.getDayData(date);
-                await LocalDbService.saveDayCache(date, dayData);
-              } catch (_) {
-                // Non-fatal — skip this day
-              }
-            }
-          } catch (_) {
-            // Non-fatal — text cache population failed, will retry on lesson open
-          }
-        }
-      }
-    } catch (e) {
-      message = 'Sync failed: $e';
-      progress = null;
-      notifyListeners();
-    } finally {
-      isSyncing = false;
-      notifyListeners();
-    }
-  }
-
-  void _start(String initialMessage) {
-    isSyncing = true;
-    _cancelled = false;
-    progress = null;
-    message = initialMessage;
-    filesDownloaded = 0;
-    notifyListeners();
-  }
-
-  /// Sync pending lesson last_reviewed timestamps to server
-  Future<void> _syncPendingLessonReviews() async {
-    final pending = await LocalDbService.getUnsyncedLessonReviews();
-    for (final row in pending) {
-      if (_cancelled) break;
-      final date = row['date'] as String;
+  /// Sends [rows] one by one and takes each off the outbox once the server has
+  /// answered for good.  Stops at the first failure worth retrying, so that
+  /// the order is kept.  Returns whether any was accepted.
+  Future<bool> _sendAll(
+    List<Map<String, dynamic>> rows, {
+    required Future<void> Function(Map<String, dynamic> row) send,
+    required Future<void> Function(Map<String, dynamic> row) remove,
+    void Function(Map<String, dynamic> row)? onRejected,
+  }) async {
+    var accepted = false;
+    for (final row in rows) {
       try {
-        final timestamp = row['last_reviewed'] as String;
-        await ApiService.updateLessonLastReviewed(date, timestamp: timestamp);
-        await LocalDbService.markLessonReviewSynced(date);
+        await send(row);
+        accepted = true;
+      } on ApiException catch (e) {
+        if (canRetry(e)) return accepted;
+        // E.g. the entry no longer exists: retrying can never succeed.
+        debugPrint('SyncManager: dropping rejected item $row: $e');
+        onRejected?.call(row);
       } catch (e) {
-        if (_isPermanentRejection(e)) {
-          debugPrint('SyncManager: dropping rejected lesson review $date: $e');
-          await LocalDbService.markLessonReviewSynced(date);
-          continue;
-        }
-        if (_isNetworkError(e)) break; // retry on next sync
-        debugPrint('SyncManager: lesson review sync failed for ${row['date']}: $e');
+        debugPrint('SyncManager: sending failed, will retry: $e');
+        return accepted;
       }
+      await remove(row);
     }
+    return accepted;
   }
 
-  /// Replay any locally saved scores that weren't sent to the server yet.
-  /// Continues past individual failures so all pending scores are attempted.
-  Future<void> _syncPendingScores() async {
-    final pending = await LocalDbService.getUnsyncedScores();
-    for (final row in pending) {
-      if (_cancelled) break;
-      try {
-        await ApiService.scoreEntry(
+  Future<void> _sendLessonReviews() async {
+    await _sendAll(
+      await LocalDbService.getUnsyncedLessonReviews(),
+      send: (row) => ApiService.updateLessonLastReviewed(row['date'] as String,
+          timestamp: row['last_reviewed'] as String),
+      remove: (row) => LocalDbService.markLessonReviewSynced(
+          row['date'] as String, row['last_reviewed'] as String),
+    );
+  }
+
+  Future<void> _sendDiaryEntries() async {
+    final added = await _sendAll(
+      await LocalDbService.getUnsyncedDiaryEntries(),
+      send: (row) => ApiService.addSentences(
+          row['date'] as String, row['sentences'] as List<String>),
+      remove: (row) => LocalDbService.markDiarySynced(row['id'] as int),
+    );
+    // Saving an entry offline promised a lesson for it.
+    if (added) GenerationManager.instance.start();
+  }
+
+  final Map<int, ScoreOutcome> _scoreOutcomes = {};
+
+  Future<void> _sendScores() async {
+    await _sendAll(
+      await LocalDbService.getUnsyncedScores(),
+      send: (row) async {
+        final result = await ApiService.scoreEntry(
           row['date'] as String,
           row['entry_index'] as int,
           row['score'] as int,
           scoredAt: DateTime.tryParse(row['scored_at'] as String? ?? ''),
         );
-        await LocalDbService.markScoreSynced(row['id'] as int);
-      } catch (e) {
-        if (_isPermanentRejection(e)) {
-          // e.g. the entry no longer exists: drop it instead of retrying forever.
-          debugPrint('SyncManager: dropping rejected score ${row['id']}: $e');
-          await LocalDbService.markScoreSynced(row['id'] as int);
-          continue;
-        }
-        // Network unreachable or other error — no point continuing, try again on next sync.
-        if (_isNetworkError(e)) break; // retry on next sync
-        // Log but continue so remaining scores are still attempted.
-        debugPrint('SyncManager: score sync failed for row ${row['id']}: $e');
+        final reviewing = result['reviewing'] as Map<String, dynamic>?;
+        _scoreOutcomes[row['id'] as int] = (
+          status: ScoreStatus.sent,
+          intervalDays: reviewing?['interval_days'] as int?,
+        );
+      },
+      remove: (row) => LocalDbService.markScoreSynced(row['id'] as int),
+      onRejected: (row) => _scoreOutcomes[row['id'] as int] =
+          (status: ScoreStatus.rejected, intervalDays: null),
+    );
+  }
+
+  Future<void> _sendTrials() async {
+    await _sendAll(
+      await LocalDbService.getUnsyncedTrials(),
+      send: (row) => ApiService.saveTrials(row['date'] as String,
+          row['sentences'] as List<String>?, row['trials'] as List<String>),
+      remove: (row) => LocalDbService.markTrialSynced(row['id'] as int),
+    );
+  }
+
+  /// Stores a review score on the device, then sends it if possible.
+  Future<ScoreOutcome> submitScore({
+    required String date,
+    required int entryIndex,
+    required int score,
+  }) async {
+    final id = await LocalDbService.saveSrsScore(
+        date: date, entryIndex: entryIndex, score: score);
+    if (isOnline) await flushPending();
+    return _scoreOutcomes.remove(id) ??
+        (status: ScoreStatus.queued, intervalDays: null);
+  }
+
+  /// Records that a lesson was listened to.
+  Future<void> recordLessonPlay(String date) async {
+    await LocalDbService.saveLessonLastReviewed(
+        date, DateTime.now().toUtc().toIso8601String());
+    if (isOnline) await flushPending();
+  }
+
+  // ── Lesson downloads ────────────────────────────────────────────────────────
+
+  void cancel() {
+    _cancelled = true;
+  }
+
+  Future<void> syncLesson(String base, {String? date}) => _sync(
+        download: () => SyncService.syncLesson(base,
+            onProgressCount: _onProgress, isCancelled: () => _cancelled),
+        dates: () async => [if (date != null) date],
+      );
+
+  Future<void> syncAll() => _sync(
+        download: () => SyncService.syncFromServer(
+            onProgressCount: _onProgress, isCancelled: () => _cancelled),
+        dates: () async => [
+          for (final lesson in await ApiService.getLessons())
+            if ((lesson['date'] as String? ?? '').isNotEmpty)
+              lesson['date'] as String
+        ],
+      );
+
+  /// Downloads audio, then the text of [dates].  On web both are read from the
+  /// server when needed, so there is nothing to do.
+  Future<void> _sync({
+    required Future<int> Function() download,
+    required Future<List<String>> Function() dates,
+  }) async {
+    if (isSyncing || kIsWeb) return;
+    _cancelled = false;
+    current = total = 0;
+    _setPhase(SyncPhase.preparing);
+    try {
+      await flushPending();
+      final count = await download();
+      if (!_cancelled) {
+        _setPhase(SyncPhase.cachingText);
+        await _cacheText(dates);
       }
+      current = count;
+      _setPhase(_cancelled ? SyncPhase.cancelled : SyncPhase.done);
+    } catch (e) {
+      error = e.toString();
+      _setPhase(SyncPhase.failed);
     }
   }
 
-  /// Replay any locally saved diary entries that weren't sent to the server yet.
-  Future<void> _syncPendingDiaryEntries() async {
-    final pending = await LocalDbService.getUnsyncedDiaryEntries();
-    for (final row in pending) {
-      if (_cancelled) break;
-      final id = row['id'] as int;
-      final date = row['date'] as String;
-      final sentences = row['sentences'] as List<String>;
-      try {
-        await ApiService.addSentences(date, sentences);
-        await LocalDbService.markDiarySynced(id);
-      } catch (e) {
-        if (_isPermanentRejection(e)) {
-          debugPrint('SyncManager: dropping rejected diary entry $id: $e');
-          await LocalDbService.markDiarySynced(id);
-          continue;
+  void _onProgress(int done, int of) {
+    current = done;
+    total = of;
+    _setPhase(SyncPhase.downloading);
+  }
+
+  /// Best effort: a lesson's text is loaded again when it is opened.
+  Future<void> _cacheText(Future<List<String>> Function() dates) async {
+    try {
+      for (final date in await dates()) {
+        if (_cancelled) return;
+        try {
+          await LocalDbService.saveDayCache(
+              date, await ApiService.getDayData(date));
+        } catch (e) {
+          debugPrint('SyncManager: no text for $date: $e');
         }
-        if (_isNetworkError(e)) break; // retry on next sync
-        debugPrint('SyncManager: diary entry sync failed for row $id: $e');
       }
+    } catch (e) {
+      debugPrint('SyncManager: could not list the lessons: $e');
     }
   }
 
-  /// Flush pending translation attempts to the server.
-  Future<void> _syncPendingTrials() async {
-    final pending = await LocalDbService.getUnsyncedTrials();
-    for (final row in pending) {
-      if (_cancelled) break;
-      final id = row['id'] as int;
-      final date = row['date'] as String;
-      final trials = row['trials'] as List<String>;
-      try {
-        await ApiService.saveTrials(date, trials);
-        await LocalDbService.markTrialSynced(id);
-      } catch (e) {
-        if (_isPermanentRejection(e)) {
-          debugPrint('SyncManager: dropping rejected trials $id: $e');
-          await LocalDbService.markTrialSynced(id);
-          continue;
-        }
-        if (_isNetworkError(e)) break; // retry on next sync
-        debugPrint('SyncManager: trial sync failed for row $id: $e');
-      }
+  void _setPhase(SyncPhase value) {
+    phase = value;
+    notifyListeners();
+    _dismissTimer?.cancel();
+    if (!isSyncing) {
+      _dismissTimer = Timer(const Duration(seconds: 6), dismiss);
     }
+  }
+
+  /// Hides the result of the last download.
+  void dismiss() {
+    if (isSyncing || phase == SyncPhase.idle) return;
+    _dismissTimer?.cancel();
+    phase = SyncPhase.idle;
+    notifyListeners();
   }
 }

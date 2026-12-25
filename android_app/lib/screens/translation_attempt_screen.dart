@@ -2,7 +2,10 @@ import 'package:flutter/material.dart';
 import '../l10n/app_localizations.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_manager.dart';
+import '../widgets/app_page.dart';
 
+/// Lets the user translate a new entry before seeing the lesson.
+/// Pops with true once the attempts have been saved.
 class TranslationAttemptScreen extends StatefulWidget {
   final String date;
   final List<String> sentences;
@@ -14,20 +17,18 @@ class TranslationAttemptScreen extends StatefulWidget {
   });
 
   @override
-  State<TranslationAttemptScreen> createState() => _TranslationAttemptScreenState();
+  State<TranslationAttemptScreen> createState() =>
+      _TranslationAttemptScreenState();
 }
 
 class _TranslationAttemptScreenState extends State<TranslationAttemptScreen> {
-  late final List<TextEditingController> _controllers;
+  late final List<TextEditingController> _controllers = [
+    for (final _ in widget.sentences) TextEditingController()
+  ];
   bool _saving = false;
-  String? _error;
-  String? _successMessage;
 
-  @override
-  void initState() {
-    super.initState();
-    _controllers = widget.sentences.map((_) => TextEditingController()).toList();
-  }
+  /// Whether there is something to save, or to lose.
+  bool get _hasText => _controllers.any((c) => c.text.trim().isNotEmpty);
 
   @override
   void dispose() {
@@ -37,143 +38,104 @@ class _TranslationAttemptScreenState extends State<TranslationAttemptScreen> {
     super.dispose();
   }
 
-  Future<void> _saveAttempts() async {
+  Future<void> _save() async {
     final l10n = AppLocalizations.of(context);
-    final trials = _controllers.map((c) => c.text.trim()).toList();
+    final messenger = ScaffoldMessenger.of(context);
+    setState(() => _saving = true);
 
-    setState(() {
-      _saving = true;
-      _error = null;
-      _successMessage = null;
-    });
+    final written = [
+      for (var i = 0; i < _controllers.length; i++)
+        if (_controllers[i].text.trim().isNotEmpty) i
+    ];
+    await LocalDbService.savePendingTrials(
+      widget.date,
+      [for (final i in written) widget.sentences[i]],
+      [for (final i in written) _controllers[i].text.trim()],
+    );
+    final sync = SyncManager.instance;
+    if (sync.isOnline) await sync.flushPending();
+    final waiting = (await LocalDbService.getUnsyncedTrials()).isNotEmpty;
 
-    // Save to local queue first (offline-safe)
-    await LocalDbService.savePendingTrials(widget.date, trials);
+    messenger.showSnackBar(SnackBar(
+        content: Text(waiting
+            ? l10n.translationAttemptSavedLocally
+            : l10n.translationAttemptSaved)));
+    if (mounted) Navigator.of(context).pop(true);
+  }
 
-    // If online, trigger a flush (non-blocking)
-    if (SyncManager.instance.isOnline) {
-      SyncManager.instance.flushPending(); // fire and forget
-    }
-
-    if (mounted) {
-      setState(() {
-        _successMessage = SyncManager.instance.isOnline
-            ? l10n.translationAttemptSaved
-            : l10n.translationAttemptSavedLocally;
-        _saving = false;
-      });
-      await Future.delayed(const Duration(seconds: 1));
-      if (mounted) Navigator.of(context).pop();
-    }
+  Future<void> _confirmDiscard() async {
+    final l10n = AppLocalizations.of(context);
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        content: Text(l10n.discardAttemptsQuestion),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: Text(l10n.cancelButton)),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(l10n.discardButton)),
+        ],
+      ),
+    );
+    if (discard == true && mounted) Navigator.of(context).pop(false);
   }
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.translationAttemptTitle),
-        leading: IconButton(
-          icon: const Icon(Icons.close),
-          onPressed: () => Navigator.of(context).pop(),
-          tooltip: l10n.translationAttemptSkip,
-        ),
-      ),
-      body: Column(
-        children: [
-          Expanded(
-            child: ListView.builder(
-              padding: const EdgeInsets.all(16),
-              itemCount: widget.sentences.length,
-              itemBuilder: (ctx, i) {
-                return Padding(
-                  padding: const EdgeInsets.only(bottom: 16),
+    return PopScope<bool>(
+      canPop: _saving || !_hasText,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmDiscard();
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(l10n.translationAttemptTitle)),
+        body: ContentWidth(
+          child: Column(
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(16),
                   child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text(
-                        '${i + 1}. ${widget.sentences[i]}',
-                        style: Theme.of(context)
-                            .textTheme
-                            .bodyMedium
-                            ?.copyWith(fontWeight: FontWeight.w500),
-                      ),
-                      const SizedBox(height: 6),
-                      TextField(
-                        controller: _controllers[i],
-                        decoration: InputDecoration(
-                          hintText: l10n.translationAttemptHint,
-                          border: const OutlineInputBorder(),
-                          isDense: true,
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 10),
+                      for (var i = 0; i < widget.sentences.length; i++) ...[
+                        Text('${i + 1}. ${widget.sentences[i]}',
+                            style: Theme.of(context).textTheme.bodyLarge),
+                        const SizedBox(height: 6),
+                        TextField(
+                          controller: _controllers[i],
+                          autofocus: i == 0,
+                          decoration: InputDecoration(
+                            hintText: l10n.translationAttemptLabel,
+                            border: const OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                          textInputAction: i < widget.sentences.length - 1
+                              ? TextInputAction.next
+                              : TextInputAction.done,
+                          onChanged: (_) => setState(() {}),
                         ),
-                        textInputAction: i < widget.sentences.length - 1
-                            ? TextInputAction.next
-                            : TextInputAction.done,
-                        maxLines: null,
-                      ),
+                        const SizedBox(height: 20),
+                      ],
                     ],
                   ),
-                );
-              },
-            ),
-          ),
-          if (_successMessage != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                border: Border.all(color: Colors.green.shade200),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(_successMessage!,
-                  style: TextStyle(color: Colors.green.shade800)),
-            ),
-          if (_error != null)
-            Container(
-              width: double.infinity,
-              padding: const EdgeInsets.all(10),
-              margin: const EdgeInsets.symmetric(horizontal: 16),
-              decoration: BoxDecoration(
-                color: Colors.orange.shade50,
-                border: Border.all(color: Colors.orange.shade200),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(_error!,
-                  style: TextStyle(color: Colors.orange.shade900)),
-            ),
-          const SizedBox(height: 8),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-            child: Row(
-              children: [
-                Expanded(
-                  child: OutlinedButton(
-                    onPressed: _saving ? null : () => Navigator.of(context).pop(),
-                    child: Text(l10n.translationAttemptSkip),
-                  ),
                 ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: FilledButton.icon(
-                    onPressed: _saving ? null : _saveAttempts,
-                    icon: _saving
-                        ? const SizedBox(
-                            height: 16,
-                            width: 16,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Colors.white))
-                        : const Icon(Icons.save),
-                    label: Text(l10n.saveAttemptsButton),
-                  ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(16),
+                child: FilledButton(
+                  onPressed: _saving || !_hasText ? null : _save,
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size.fromHeight(48)),
+                  child: Text(l10n.saveAttemptsButton),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
   }

@@ -1,13 +1,15 @@
-import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../l10n/app_localizations.dart';
 import '../services/api_service.dart';
+import '../services/generation_manager.dart';
 import '../services/local_db_service.dart';
 import '../services/sync_manager.dart';
 import '../services/sync_service.dart';
-import '../l10n/app_localizations.dart';
+import '../utils/lesson_info.dart';
+import '../widgets/app_page.dart';
 
 class LessonsScreen extends StatefulWidget {
   const LessonsScreen({super.key});
@@ -19,217 +21,178 @@ class LessonsScreen extends StatefulWidget {
 class _LessonsScreenState extends State<LessonsScreen> {
   List<Map<String, dynamic>> _lessons = [];
   bool _loading = true;
-  Set<String> _syncedBases = {};
+
+  /// Lessons whose audio is on this device.
+  Set<String> _downloaded = {};
+
+  SyncPhase _syncPhase = SyncManager.instance.phase;
 
   @override
   void initState() {
     super.initState();
-    _loadFromCacheThenServer();
+    _load();
     SyncManager.instance.addListener(_onSyncChanged);
+    GenerationManager.instance.addListener(_onGenerationChanged);
   }
 
   @override
   void dispose() {
     SyncManager.instance.removeListener(_onSyncChanged);
+    GenerationManager.instance.removeListener(_onGenerationChanged);
     super.dispose();
   }
 
   void _onSyncChanged() {
-    if (!SyncManager.instance.isSyncing) {
-      _loadFromCacheThenServer();
-    }
-  }  /// Show cached data immediately, then silently refresh from server.
-  Future<void> _loadFromCacheThenServer() async {
-    // 1. Show cache straight away (no long spinner)
-    final cached = await LocalDbService.getLessons();
-    if (mounted) {
-      setState(() {
-        _lessons = _parseCachedLessons(cached);
-        _loading = false;
-      });
-    }
-    _checkSyncStatus(_lessons);
+    final phase = SyncManager.instance.phase;
+    if (phase == _syncPhase) return;
+    _syncPhase = phase;
+    if (phase == SyncPhase.done || phase == SyncPhase.cancelled) _refresh();
+  }
 
-    // 2. Try server in background; update if it responds
+  void _onGenerationChanged() {
+    if (GenerationManager.instance.phase == GenerationPhase.done) _refresh();
+  }
+
+  /// Show cached data immediately, then refresh from the server.
+  Future<void> _load() async {
+    final cached = await LocalDbService.getLessons();
+    if (!mounted) return;
+    setState(() {
+      _lessons = cached;
+      _loading = cached.isEmpty;
+    });
+    _checkDownloads();
+    await _refresh();
+  }
+
+  /// Returns whether the server could be reached.
+  Future<bool> _refresh() async {
     try {
       final remote = await ApiService.getLessons();
       await LocalDbService.saveLessons(remote);
-      if (mounted) setState(() => _lessons = remote);
-      _checkSyncStatus(remote);
+      if (!mounted) return true;
+      setState(() {
+        _lessons = remote;
+        _loading = false;
+      });
+      _checkDownloads();
+      return true;
     } catch (_) {
-      // Server unreachable — cached data is already showing, nothing to do
+      if (mounted) setState(() => _loading = false);
+      return false;
     }
   }
 
-  Future<void> _checkSyncStatus(List<Map<String, dynamic>> lessons) async {
-    // On web all audio streams from the server; no local files to check.
-    if (kIsWeb) {
-      if (mounted) setState(() => _syncedBases = lessons.map((l) => l['base'] as String? ?? '').toSet());
-      return;
-    }
-    final synced = <String>{};
-    for (final lesson in lessons) {
-      final base = lesson['base'] as String? ?? '';
+  Future<void> _onPullToRefresh() async {
+    final reached = await _refresh();
+    if (reached || !mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(AppLocalizations.of(context).serverUnreachable)));
+  }
+
+  Future<void> _checkDownloads() async {
+    if (kIsWeb) return; // audio always comes from the server
+    final downloaded = <String>{};
+    for (final lesson in _lessons) {
       final variants = lesson['variants'] as Map<String, dynamic>? ?? {};
       for (final filename in variants.values) {
-        final mp3Path = await SyncService.localPath('TPRS/$filename');
-        if (await File(mp3Path).exists()) {
-          synced.add(base);
+        if (await File(await SyncService.localPath('TPRS/$filename'))
+            .exists()) {
+          downloaded.add(lesson['base'] as String? ?? '');
           break;
         }
       }
     }
-    if (mounted) setState(() => _syncedBases = synced);
-  }
-
-  /// Pull-to-refresh: explicitly sync all then reload.
-  Future<void> _onRefresh() async {
-    try {
-      final remote = await ApiService.getLessons();
-      await LocalDbService.saveLessons(remote);
-      if (mounted) setState(() => _lessons = remote);
-      _checkSyncStatus(remote);
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Server unreachable — showing cached lessons'),
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
-    }
-  }
-
-  List<Map<String, dynamic>> _parseCachedLessons(
-      List<Map<String, dynamic>> rows) {
-    return rows.map((row) {
-      final variantsRaw = row['variants_json'] as String? ?? '{}';
-      Map<String, dynamic> variants = {};
-      try {
-        variants = jsonDecode(variantsRaw) as Map<String, dynamic>;
-      } catch (_) {}
-      return {
-        'base': row['base'],
-        'display': row['display'],
-        'variants': variants,
-      };
-    }).toList();
-  }
-
-  Widget _buildLessonIcon(Map<String, dynamic> lesson) {
-    final base = lesson['base'] as String? ?? '';
-    final srs = lesson['srs'] as Map<String, dynamic>?;
-
-    if (srs != null) {
-      final total = (srs['total'] as int?) ?? 0;
-      final mastered = (srs['mastered'] as int?) ?? 0;
-      if (total > 0 && mastered == total) {
-        return const Icon(Icons.star, color: Colors.amber);
-      }
-      if (mastered > 0) {
-        return const Icon(Icons.check_circle_outline, color: Colors.blue);
-      }
-    }
-
-    return _syncedBases.contains(base)
-        ? const Icon(Icons.check_circle, color: Colors.green)
-        : const Icon(Icons.radio_button_unchecked, color: Colors.grey);
-  }
-
-  Widget _buildLessonSubtitle(
-      Map<String, dynamic> lesson, Map<String, dynamic> variants) {
-    final srs = lesson['srs'] as Map<String, dynamic>?;
-    final variantStr = variants.keys.join(' · ');
-
-    if (srs != null) {
-      final total = (srs['total'] as int?) ?? 0;
-      final mastered = (srs['mastered'] as int?) ?? 0;
-      return Text(
-        '$variantStr  ·  ${AppLocalizations.of(context).lessonsMasteredCount(mastered, total)}',
-        style: const TextStyle(fontSize: 12, color: Colors.grey),
-      );
-    }
-    return Text(
-      variantStr,
-      style: const TextStyle(fontSize: 12, color: Colors.grey),
-    );
-  }
-
-  void _openLesson(Map<String, dynamic> lesson) {
-    context.push('/lessons/player', extra: lesson);
+    if (mounted) setState(() => _downloaded = downloaded);
   }
 
   @override
   Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: Row(
-            children: [
-              Expanded(
-                child: ListenableBuilder(
-                  listenable: SyncManager.instance,
-                  builder: (_, __) => Text(
-                    SyncManager.instance.isSyncing
-                        ? SyncManager.instance.message
-                        : '',
-                    style: Theme.of(context).textTheme.bodySmall,
-                    overflow: TextOverflow.ellipsis,
+    final l10n = AppLocalizations.of(context);
+    return TabPage(
+      title: l10n.navLessons,
+      actions: [
+        if (!kIsWeb)
+          ListenableBuilder(
+            listenable: SyncManager.instance,
+            builder: (_, __) => IconButton(
+              tooltip: l10n.syncAll,
+              icon: const Icon(Icons.download_for_offline_outlined),
+              onPressed: SyncManager.instance.isSyncing
+                  ? null
+                  : SyncManager.instance.syncAll,
+            ),
+          ),
+      ],
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _lessons.isEmpty
+              ? EmptyState(
+                  icon: Icons.headphones_outlined,
+                  message: l10n.noLessons,
+                  action: FilledButton(
+                    onPressed: () => context.go('/diary'),
+                    child: Text(l10n.homeGoDiary),
+                  ),
+                )
+              : RefreshIndicator(
+                  onRefresh: _onPullToRefresh,
+                  child: ListView.builder(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    itemCount: _lessons.length,
+                    itemBuilder: (_, i) => _buildTile(l10n, _lessons[i]),
                   ),
                 ),
-              ),
-              ListenableBuilder(
-                listenable: SyncManager.instance,
-                builder: (_, __) {
-                  final syncing = SyncManager.instance.isSyncing;
-                  return syncing
-                      ? TextButton.icon(
-                          onPressed: SyncManager.instance.cancel,
-                          icon: const Icon(Icons.stop,
-                              size: 16, color: Colors.red),
-                          label: Text(AppLocalizations.of(context).cancelButton,
-                              style: const TextStyle(color: Colors.red)),
-                        )
-                      : ElevatedButton.icon(
-                          onPressed: SyncManager.instance.syncAll,
-                          icon: const Icon(Icons.sync, size: 16),
-                          label: Text(AppLocalizations.of(context).syncAll),
-                        );
-                },
-              ),
-            ],
+    );
+  }
+
+  Widget _buildTile(AppLocalizations l10n, Map<String, dynamic> lesson) {
+    final title = lessonTitle(lesson);
+    final day = formatDay(context, lessonDate(lesson));
+    final srs = lesson['srs'] as Map<String, dynamic>? ?? {};
+    final total = srs['total'] as int? ?? 0;
+    final mastered = srs['mastered'] as int? ?? 0;
+    return ListTile(
+      leading: _MasteryRing(total == 0 ? 0 : mastered / total),
+      title: Text(title.isEmpty ? day : title),
+      subtitle: Text([
+        if (title.isNotEmpty) day,
+        if (total > 0) l10n.lessonsMasteredCount(mastered, total),
+      ].join('  ·  ')),
+      trailing: _downloaded.contains(lesson['base'])
+          ? Tooltip(
+              message: l10n.lessonSynced,
+              child: Icon(Icons.download_done,
+                  size: 20, color: Theme.of(context).colorScheme.outline))
+          : null,
+      onTap: () => context.push('/lessons/player', extra: lesson),
+    );
+  }
+}
+
+/// A play icon inside a ring that fills as sentences are mastered.
+class _MasteryRing extends StatelessWidget {
+  final double value;
+  const _MasteryRing(this.value);
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox.square(
+      dimension: 40,
+      child: Stack(
+        alignment: Alignment.center,
+        fit: StackFit.expand,
+        children: [
+          CircularProgressIndicator(
+            value: value,
+            strokeWidth: 3,
+            backgroundColor: scheme.surfaceContainerHighest,
           ),
-        ),
-        Expanded(
-          child: _loading
-              ? const Center(child: CircularProgressIndicator())
-              : _lessons.isEmpty
-                  ? Center(
-                      child: Text(
-                          AppLocalizations.of(context).noLessons,
-                          textAlign: TextAlign.center))
-                  : RefreshIndicator(
-                      onRefresh: _onRefresh,
-                      child: ListView.builder(
-                        itemCount: _lessons.length,
-                        itemBuilder: (ctx, i) {
-                          final lesson = _lessons[i];
-                          final variants =
-                              lesson['variants'] as Map<String, dynamic>? ?? {};
-                          return ListTile(
-                            leading: _buildLessonIcon(lesson),
-                            title: Text(lesson['display'] as String),
-                            subtitle: _buildLessonSubtitle(lesson, variants),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _openLesson(lesson),
-                          );
-                        },
-                      ),
-                    ),
-        ),
-      ],
+          Icon(value == 1 ? Icons.star : Icons.play_arrow,
+              color: scheme.primary),
+        ],
+      ),
     );
   }
 }
