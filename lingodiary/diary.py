@@ -972,7 +972,10 @@ class TprsVariantHandler:
             variant_tprs_content_dict = {}
 
         openai_func = self.get_openai_generator()
-        updated = False
+        # Only what this run generates.  Content read back from diary.json has no
+        # revised sentence, so writing it again would replace the Enhanced/Future/
+        # Present sentences with the original one.
+        generated: dict = {}
         updated_dates: set = set()  # tracks dates where new Q&A was generated
 
         if (
@@ -1025,7 +1028,6 @@ class TprsVariantHandler:
                     self.logging.info(
                         f"Missing/New {self.variant_name} TPRS for '{diary_sentence_text}' on {diary_date_key}. Generating."
                     )
-                    updated = True
 
                     try:
                         if self.needs_base_tprs_data:
@@ -1051,15 +1053,18 @@ class TprsVariantHandler:
                             # key so _write_json_tprs can match by output_language_translation.
                             revised_sentence = next(iter(qa_block.keys()), None)
                             qa_data = next(iter(qa_block.values()), {})
-                            current_day_variant_content[diary_sentence_text] = {
+                            new_content = {
                                 "qa": qa_data,
                                 "revised_sentence": revised_sentence,
                             }
                             date_str = diary_date_key.strftime("%Y/%m/%d")
                             updated_dates.add(date_str)
                         else:  # Standard TPRS
-                            qa_data = openai_func(diary_sentence_text)
-                            current_day_variant_content[diary_sentence_text] = qa_data
+                            new_content = openai_func(diary_sentence_text)
+                        current_day_variant_content[diary_sentence_text] = new_content
+                        generated.setdefault(diary_date_key, {})[
+                            diary_sentence_text
+                        ] = new_content
                         self.logging.info(
                             f"{self.variant_name} TPRS: Generated Q&A for '{diary_sentence_text[:60]}' on {diary_date_key}."
                         )
@@ -1070,12 +1075,11 @@ class TprsVariantHandler:
                         )
                         continue  # Skip this sentence
 
-        sorted_tprs_variant_dict = dict(sorted(variant_tprs_content_dict.items()))
-        if updated:
+        if generated:
             self.logging.info(
                 f"{self.variant_name} TPRS: writing updated Q&A to diary.json."
             )
-            self.write_json_tprs(sorted_tprs_variant_dict)
+            self.write_json_tprs(dict(sorted(generated.items())))
             # Clear this variant's audio path for any dates that received new Q&A
             # so convert_to_audio() regenerates audio (avoids keeping stale/partial MP3s).
             if updated_dates:
