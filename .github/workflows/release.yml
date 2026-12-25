@@ -248,8 +248,7 @@ jobs:
             exit 1
           fi
 
-          echo "key.properties found, contents:"
-          cat android/key.properties
+          echo "key.properties found"
 
           # Bypasses the Flutter wrapper to show the real error stacktrace
           # cd android
