@@ -1,147 +1,195 @@
 import 'dart:convert';
-import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'api_service.dart';
+import 'auth_service.dart';
 
-// Web implementation of LocalDbService.
-// Web is always-online so there is no need for a persistent local DB.
-// Lessons and home data are cached in SharedPreferences (survives page reload).
-// Diary entries and SRS scores are in-memory only (written to server directly).
+/// Web implementation of LocalDbService, on SharedPreferences (localStorage).
+///
+/// Lessons and home data are cached.  Everything the user enters goes through
+/// an outbox that survives a reload, until the server has confirmed it.
 class LocalDbService {
-  static Map<String, dynamic>? _homeCache;
-  static final List<Map<String, dynamic>> _pendingScores = [];
-  static int _scoreIdCounter = 0;
+  // ---- Outbox ----
 
-  // ---- Diary (no local cache on web) ----
+  static const _scores = 'scores';
+  static const _diary = 'diary';
+  static const _trials = 'trials';
+  static const _lessonReviews = 'lesson_reviews';
 
-  static Future<void> saveDiaryContent(String content) async {}
+  /// Per account, so that nothing is ever sent as another user.
+  static Future<String> _outboxKey(String queue) async =>
+      'web_outbox_${queue}_${await AuthService.getUsername() ?? ''}';
 
-  static Future<String?> getLatestDiaryContent() async => null;
-
-  static Future<void> markDiarySynced(int id) async {}
-
-  static Future<List<Map<String, dynamic>>> getUnsyncedDiaryEntries() async => [];
-
-  // ---- Lessons (cached in SharedPreferences) ----
-
-  static Future<void> saveLessons(List<Map<String, dynamic>> lessons) async {
+  static Future<List<Map<String, dynamic>>> _pending(String queue) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('web_lessons_cache', jsonEncode(lessons));
-  }
-
-  static Future<List<Map<String, dynamic>>> getLessons() async {
-    final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('web_lessons_cache');
+    final raw = prefs.getString(await _outboxKey(queue));
     if (raw == null) return [];
     try {
-      final list = jsonDecode(raw) as List<dynamic>;
-      return list.cast<Map<String, dynamic>>();
+      return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
     } catch (_) {
       return [];
     }
   }
 
-  // ---- Home cache (SharedPreferences on web, survives page reload) ----
+  static Future<void> _store(
+      String queue, List<Map<String, dynamic>> rows) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(await _outboxKey(queue), jsonEncode(rows));
+  }
+
+  // Changes to the outbox run one after the other: each reads the whole list.
+  static Future<void> _lastChange = Future.value();
+
+  static Future<T> _exclusive<T>(Future<T> Function() change) {
+    final result = _lastChange.then((_) => change());
+    _lastChange = result.then((_) {}, onError: (_) {});
+    return result;
+  }
+
+  static Future<int> _enqueue(String queue, Map<String, dynamic> row) =>
+      _exclusive(() async {
+        final rows = await _pending(queue);
+        final last = rows.isEmpty ? 0 : rows.last['id'] as int;
+        // Based on the clock, so that ids are not reused within a session.
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final id = now > last ? now : last + 1;
+        rows.add({'id': id, ...row});
+        await _store(queue, rows);
+        return id;
+      });
+
+  static Future<void> _remove(
+          String queue, bool Function(Map<String, dynamic> row) test) =>
+      _exclusive(() async {
+        final rows = await _pending(queue);
+        rows.removeWhere(test);
+        await _store(queue, rows);
+      });
+
+  // ---- Diary ----
+
+  static Future<void> queueDiaryEntry(String date, List<String> sentences) =>
+      _enqueue(_diary, {'date': date, 'sentences': sentences});
+
+  static Future<void> markDiarySynced(int id) =>
+      _remove(_diary, (row) => row['id'] == id);
+
+  static Future<List<Map<String, dynamic>>> getUnsyncedDiaryEntries() async => [
+        for (final row in await _pending(_diary))
+          {...row, 'sentences': (row['sentences'] as List).cast<String>()}
+      ];
+
+  // ---- Lessons ----
+
+  static const _lessonsKey = 'web_lessons_cache';
+  static const _homeKey = 'web_home_cache';
+
+  static Future<void> saveLessons(List<Map<String, dynamic>> lessons) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_lessonsKey, jsonEncode(lessons));
+  }
+
+  static Future<List<Map<String, dynamic>>> getLessons() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_lessonsKey);
+    if (raw == null) return [];
+    try {
+      return (jsonDecode(raw) as List).cast<Map<String, dynamic>>();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // ---- Home cache ----
 
   static Future<void> saveHomeData(Map<String, dynamic> data) async {
-    _homeCache = data;
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString('web_home_cache', jsonEncode(data));
+    await prefs.setString(_homeKey, jsonEncode(data));
   }
 
   static Future<Map<String, dynamic>?> getCachedHomeData() async {
-    // First check in-memory cache (fastest)
-    if (_homeCache != null) {
-      debugPrint('[DEBUG] LocalDbService.getCachedHomeData: returning in-memory cache');
-      return _homeCache;
-    }
-
-    // Fall back to SharedPreferences (survives page reload)
-    debugPrint('[DEBUG] LocalDbService.getCachedHomeData: checking SharedPreferences');
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString('web_home_cache');
-    debugPrint('[DEBUG] LocalDbService.getCachedHomeData: raw=${raw == null ? 'null' : 'present (${raw.substring(0, 50)}...)'}');
-    if (raw == null) {
-      debugPrint('[DEBUG] LocalDbService.getCachedHomeData: no cached data found');
-      return null;
-    }
+    final raw = prefs.getString(_homeKey);
+    if (raw == null) return null;
     try {
-      _homeCache = jsonDecode(raw) as Map<String, dynamic>;
-      debugPrint('[DEBUG] LocalDbService.getCachedHomeData: successfully loaded from SharedPreferences');
-      return _homeCache;
-    } catch (e) {
-      debugPrint('[DEBUG] LocalDbService.getCachedHomeData: error decoding cache: $e');
+      return jsonDecode(raw) as Map<String, dynamic>;
+    } catch (_) {
       return null;
     }
   }
 
-  // ---- SRS scores (in-memory, synced immediately on web) ----
+  // ---- SRS scores ----
 
   static Future<int> saveSrsScore({
     required String date,
     required int entryIndex,
     required int score,
-    bool synced = false,
-  }) async {
-    final id = ++_scoreIdCounter;
-    if (!synced) {
-      _pendingScores.add({
-        'id': id,
+  }) =>
+      _enqueue(_scores, {
         'date': date,
         'entry_index': entryIndex,
         'score': score,
-        'scored_at': DateTime.now().toIso8601String(),
-        'synced': 0,
+        'scored_at': DateTime.now().toUtc().toIso8601String(),
       });
-    }
-    return id;
-  }
 
-  static Future<List<Map<String, dynamic>>> getUnsyncedScores() async =>
-      List.of(_pendingScores);
+  static Future<List<Map<String, dynamic>>> getUnsyncedScores() =>
+      _pending(_scores);
 
-  static Future<void> markScoreSynced(int id) async {
-    _pendingScores.removeWhere((s) => s['id'] == id);
-  }
-
-  static Future<void> resetScoreSynced(int id) async {}
+  static Future<void> markScoreSynced(int id) =>
+      _remove(_scores, (row) => row['id'] == id);
 
   static Future<void> cleanupOldSyncedRows({int days = 90}) async {}
 
-  static Future<Map<String, dynamic>> getReviewStats() async => {
-        'total': 0,
-        'today': 0,
-        'streak': 0,
-        'distribution': <int, int>{},
-      };
+  /// The browser keeps no history: the server's review log has it.
+  static Future<Map<String, dynamic>> getReviewStats() =>
+      ApiService.getReviewStats();
 
+  /// Drops the caches.  Input that has not reached the server is kept.
   static Future<void> clearAll() async {
-    _homeCache = null;
-    _pendingScores.clear();
     final prefs = await SharedPreferences.getInstance();
-    await prefs.remove('web_lessons_cache');
-    await prefs.remove('web_home_cache');
+    await prefs.remove(_lessonsKey);
+    await prefs.remove(_homeKey);
   }
 
-  // ---- Lesson last_reviewed tracking (no-op on web) ----
+  // ---- Lesson last_reviewed tracking ----
 
-  static Future<void> saveLessonLastReviewed(String date, String timestamp) async {}
+  static Future<void> saveLessonLastReviewed(
+      String date, String timestamp) async {
+    await _remove(_lessonReviews, (row) => row['date'] == date);
+    await _enqueue(_lessonReviews, {'date': date, 'last_reviewed': timestamp});
+  }
 
-  static Future<List<Map<String, dynamic>>> getUnsyncedLessonReviews() async => [];
+  static Future<List<Map<String, dynamic>>> getUnsyncedLessonReviews() =>
+      _pending(_lessonReviews);
 
-  static Future<void> markLessonReviewSynced(String date) async {}
+  static Future<void> markLessonReviewSynced(String date, String timestamp) =>
+      _remove(
+          _lessonReviews,
+          (row) =>
+              row['date'] == date && row['last_reviewed'] == timestamp);
 
-  static Future<List<Map<String, dynamic>>> getRecentlyStudiedLessons({int limit = 10}) async => [];
+  // ---- Day cache (not on web: always reads from the API) ----
 
-  // ---- Day cache (no-op on web — always reads from API) ----
-
-  static Future<void> saveDayCache(String date, Map<String, dynamic> dayObject) async {}
+  static Future<void> saveDayCache(
+      String date, Map<String, dynamic> dayObject) async {}
 
   static Future<Map<String, dynamic>?> getDayCache(String date) async => null;
 
-  static Future<List<String>> getAllCachedDates() async => [];
+  // ---- Translation attempts ----
 
-  // ---- Translation attempts (no-op on web) ----
-  static Future<void> savePendingTrials(String date, List<String> trials) async {}
-  static Future<List<Map<String, dynamic>>> getUnsyncedTrials() async => [];
-  static Future<void> markTrialSynced(int id) async {}
+  static Future<void> savePendingTrials(
+          String date, List<String> sentences, List<String> trials) =>
+      _enqueue(_trials,
+          {'date': date, 'sentences': sentences, 'trials': trials});
+
+  static Future<List<Map<String, dynamic>>> getUnsyncedTrials() async => [
+        for (final row in await _pending(_trials))
+          {
+            ...row,
+            'sentences': (row['sentences'] as List).cast<String>(),
+            'trials': (row['trials'] as List).cast<String>(),
+          }
+      ];
+
+  static Future<void> markTrialSynced(int id) =>
+      _remove(_trials, (row) => row['id'] == id);
 }

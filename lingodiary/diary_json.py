@@ -63,7 +63,7 @@ import os
 import tempfile
 import threading
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
@@ -607,6 +607,100 @@ def update_srs(
         raise ValueError(f"No entry found for date={date_str} index={entry_index}")
     apply_sm2(entry.lessons.reviewing, score, now=now)
     return diary, entry.lessons.reviewing
+
+
+def preview_intervals(reviewing: ReviewingState) -> dict[str, int]:
+    """Days until the next review for each possible score, without applying it."""
+    return {
+        str(score): apply_sm2(replace(reviewing), score).interval_days
+        for score in (0, 2, 3, 5)
+    }
+
+
+# ── Review log ─────────────────────────────────────────────────────────────────
+# One JSON line per review, next to diary.json.  diary.json only keeps the last
+# review of each sentence, which is not enough for a streak or a distribution.
+
+REVIEW_LOG_NAME = "reviews.jsonl"
+
+
+def append_review(
+    json_path: str | Path, date_str: str, entry_index: int, score: int, at: datetime
+) -> None:
+    line = {
+        "at": at.astimezone(timezone.utc).isoformat(),
+        "date": date_str,
+        "entry_index": entry_index,
+        "score": score,
+    }
+    with open(Path(json_path).parent / REVIEW_LOG_NAME, "a", encoding="utf-8") as f:
+        f.write(json.dumps(line) + "\n")
+
+
+def _parse_utc(value) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _load_reviews(json_path: str | Path) -> list[tuple[datetime, int]]:
+    path = Path(json_path).parent / REVIEW_LOG_NAME
+    if not path.exists():
+        return []
+    reviews = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            row = json.loads(line)
+            at, score = _parse_utc(row["at"]), int(row["score"])
+        except (ValueError, KeyError, TypeError):
+            continue  # half-written line
+        if at is not None:
+            reviews.append((at, score))
+    return reviews
+
+
+def compute_review_stats(
+    diary: DiaryJson,
+    json_path: str | Path,
+    utc_offset_minutes: int = 0,
+    now: Optional[datetime] = None,
+) -> dict:
+    """Totals, today's count, day streak and score distribution.
+
+    Reviews made before the log existed are represented by the last review
+    stored on each sentence.  Days follow the caller's time zone.
+    """
+    reviews = _load_reviews(json_path)
+    log_start = min((at for at, _ in reviews), default=None)
+    counted = 0
+    for day in diary.diaries:
+        for entry in day.entries:
+            state = entry.lessons.reviewing
+            counted += state.review_count
+            at = _parse_utc(state.last_reviewed)
+            if at is not None and (log_start is None or at < log_start):
+                reviews.append((at, state.mastery_score))
+
+    tz = timezone(timedelta(minutes=utc_offset_minutes))
+    today = (now or datetime.now(timezone.utc)).astimezone(tz).date()
+    days = {at.astimezone(tz).date() for at, _ in reviews}
+    cursor = today if today in days else today - timedelta(days=1)
+    streak = 0
+    while cursor in days:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    distribution: dict[str, int] = {}
+    for _, score in reviews:
+        distribution[str(score)] = distribution.get(str(score), 0) + 1
+    return {
+        "total": max(counted, len(reviews)),
+        "today": sum(1 for at, _ in reviews if at.astimezone(tz).date() == today),
+        "streak": streak,
+        "distribution": distribution,
+    }
 
 
 # ── Statistics helpers ─────────────────────────────────────────────────────────

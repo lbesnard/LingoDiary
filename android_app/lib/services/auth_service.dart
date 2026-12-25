@@ -1,4 +1,4 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueNotifier, kIsWeb;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,6 +7,9 @@ class AuthService {
   static const _tokenKey = 'jwt_token';
   static const _serverUrlKey = 'server_url';
   static const _usernameKey = 'username';
+
+  /// Changes each time the session is cleared.
+  static final sessionEnded = ValueNotifier<int>(0);
 
   static Future<void> saveSession(String token, String serverUrl) async {
     // On web, FlutterSecureStorage can throw (no OS keychain).
@@ -72,5 +75,6 @@ class AuthService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_usernameKey);
     }
+    sessionEnded.value++;
   }
 }

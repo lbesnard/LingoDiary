@@ -6,10 +6,9 @@ import 'package:just_audio/just_audio.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_background/flutter_background.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
-import '../services/api_service.dart';
-import '../services/local_db_service.dart';
 
 import '../l10n/app_localizations.dart';
+import '../services/sync_manager.dart';
 import '../services/sync_service.dart';
 
 import '../utils/web_audio.dart' as web;
@@ -122,6 +121,8 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
     if (_flatPlaylist.isNotEmpty && mounted) {
       _runDriveMode();
     }
+
+    if (kIsWeb) return; // background execution is an Android plugin
 
     final androidConfig = FlutterBackgroundAndroidConfig(
       notificationTitle: "LingoDiary Drive Mode",
@@ -274,19 +275,7 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
   Future<void> _trackLessonPlay() async {
     if (widget.lessonDate == null) return;
 
-    final timestamp = DateTime.now().toUtc().toIso8601String();
-
-    // Save locally first (offline support)
-    try {
-      await LocalDbService.saveLessonLastReviewed(
-          widget.lessonDate!, timestamp);
-    } catch (_) {}
-
-    // Update server in background
-    ApiService.updateLessonLastReviewed(widget.lessonDate!).catchError((_) {
-      // Background sync engine picks this up later when online
-      return <String, dynamic>{};
-    });
+    await SyncManager.instance.recordLessonPlay(widget.lessonDate!);
   }
 
   // ── Main loop ───────────────────────────────────────────────────────────────
@@ -661,7 +650,7 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
             onPressed: _cycleFontSize,
           ),
           IconButton(
-            tooltip: _loopLesson ? 'Loop lesson ON' : 'Loop lesson OFF',
+            tooltip: _loopLesson ? l10n.repeatLesson : l10n.repeatOff,
             icon: Icon(
               Icons.repeat,
               color: _loopLesson ? Colors.blue.shade300 : Colors.white,
@@ -765,7 +754,7 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
             icon:
                 const Icon(Icons.skip_previous, color: Colors.white, size: 32),
             onPressed: _prevBlock,
-            tooltip: 'Previous block',
+            tooltip: l10n.previousBlock,
           ),
           IconButton(
             icon: Icon(
@@ -774,9 +763,10 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
               size: 28,
             ),
             onPressed: _toggleRepeatBlock,
-            tooltip: l10n.driveModeRepeatBlock,
+            tooltip: l10n.repeatBlock,
           ),
           IconButton(
+            tooltip: _playing ? l10n.pauseButton : l10n.playButton,
             icon: Icon(
               _playing ? Icons.pause : Icons.play_arrow,
               color: Colors.white,
@@ -795,12 +785,12 @@ class _DriveModeScreenState extends State<DriveModeScreen> {
           IconButton(
             icon: const Icon(Icons.skip_next, color: Colors.white, size: 32),
             onPressed: _goNextBlock,
-            tooltip: 'Next block',
+            tooltip: l10n.nextBlock,
           ),
           IconButton(
             icon: const Icon(Icons.replay, color: Colors.white, size: 28),
             onPressed: _restartLesson,
-            tooltip: 'Restart lesson',
+            tooltip: l10n.restartLesson,
           ),
         ],
       ),

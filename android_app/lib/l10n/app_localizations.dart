@@ -10,6 +10,9 @@ class AppLocalizations {
   }
 
   static const delegate = _AppLocalizationsDelegate();
+  @visibleForTesting
+  static Set<String> keysOf(String language) => _strings[language]!.keys.toSet();
+
   static const supportedLocales = [Locale('en'), Locale('fr'), Locale('es')];
 
   String _t(String key) =>
@@ -17,26 +20,24 @@ class AppLocalizations {
       _strings['en']![key] ??
       key;
 
+  /// Uses the `…One` or `…Other` text.  French counts zero as singular.
+  String _plural(String key, int count) {
+    final one = count == 1 || (count == 0 && locale.languageCode == 'fr');
+    return _t(one ? '${key}One' : '${key}Other')
+        .replaceAll('{count}', '$count');
+  }
+
   String get appTitle => _t('appTitle');
   String get navDiary => _t('navDiary');
   String get navLessons => _t('navLessons');
-  String get navSettings => _t('navSettings');
   String get cancelButton => _t('cancelButton');
   String get syncAll => _t('syncAll');
-  String get syncInProgress => _t('syncInProgress');
   String get syncCancelled => _t('syncCancelled');
   String syncFailed(String error) => _t('syncFailed').replaceAll('{error}', error);
-  String syncedFiles(int count) => _t('syncedFiles').replaceAll('{count}', '$count');
   String get noLessons => _t('noLessons');
   String get serverUnreachable => _t('serverUnreachable');
   String get syncThisLesson => _t('syncThisLesson');
   String get lessonSynced => _t('lessonSynced');
-  String get audioNotSynced => _t('audioNotSynced');
-  String get noContent => _t('noContent');
-  String get noDateInLesson => _t('noDateInLesson');
-  String noDiarySentence(String date) => _t('noDiarySentence').replaceAll('{date}', date);
-  String get loopOn => _t('loopOn');
-  String get loopOff => _t('loopOff');
   String fontSizeTooltip(String size) => _t('fontSizeTooltip').replaceAll('{size}', size);
   String get loginServerUrl => _t('loginServerUrl');
   String get loginServerHint => _t('loginServerHint');
@@ -49,16 +50,12 @@ class AppLocalizations {
   String get settingsTitle => _t('settingsTitle');
   String get settingsAccount => _t('settingsAccount');
   String get settingsUsernameLabel => _t('settingsUsernameLabel');
-  String get settingsServerLabel => _t('settingsServerLabel');
-  String get settingsChangeServer => _t('settingsChangeServer');
   String get settingsSave => _t('settingsSave');
   String get settingsServerUpdated => _t('settingsServerUpdated');
-  String get settingsSession => _t('settingsSession');
   String get settingsSignOut => _t('settingsSignOut');
   String get settingsSignOutSubtitle => _t('settingsSignOutSubtitle');
   String get settingsSignOutTitle => _t('settingsSignOutTitle');
   String get settingsSignOutBody => _t('settingsSignOutBody');
-  String get settingsData => _t('settingsData');
   String get settingsStorageLabel => _t('settingsStorageLabel');
   String get settingsClearData => _t('settingsClearData');
   String get settingsClearDataSubtitle => _t('settingsClearDataSubtitle');
@@ -83,7 +80,6 @@ class AppLocalizations {
   String get retryButton => _t('retryButton');
   String get refreshButton => _t('refreshButton');
   String get addButton => _t('addButton');
-  String get changeButton => _t('changeButton');
   String get editTooltip => _t('editTooltip');
   String get removeTooltip => _t('removeTooltip');
   String get confirmTooltip => _t('confirmTooltip');
@@ -97,26 +93,15 @@ class AppLocalizations {
   // Nav
   String get navHome => _t('navHome');
   String get navReview => _t('navReview');
-  String get navReviewLessons => _t('navReviewLessons');
   String get translationExercise => _t('translationExercise');
 
   // Connection
-  String get serverOnline => _t('serverOnline');
   String get serverOffline => _t('serverOffline');
   String get serverUnreachableNoCache => _t('serverUnreachableNoCache');
 
   // Diary
-  String get diaryDate => _t('diaryDate');
-  String diarySentencesFor(String date) => _t('diarySentencesFor').replaceAll('{date}', date);
   String get diaryTypeSentenceHint => _t('diaryTypeSentenceHint');
-  String get diaryNoSentences => _t('diaryNoSentences');
-  String get diarySaveToServer => _t('diarySaveToServer');
-  String get diaryGenerateLessons => _t('diaryGenerateLessons');
-  String get diaryGenerationStarting => _t('diaryGenerationStarting');
   String get diaryAddSentenceFirst => _t('diaryAddSentenceFirst');
-  String diaryEntrySaved(String date, int count) => _t('diaryEntrySaved').replaceAll('{date}', date).replaceAll('{count}', '$count');
-  String diarySavedLocally(String error) => _t('diarySavedLocally').replaceAll('{error}', error);
-  String get diaryCouldNotConnect => _t('diaryCouldNotConnect');
 
   // Login
   String loginConnectionError(String error) => _t('loginConnectionError').replaceAll('{error}', error);
@@ -125,18 +110,10 @@ class AppLocalizations {
   String get homeProgress => _t('homeProgress');
   String get homeMastered => _t('homeMastered');
   String get homeInProgress => _t('homeInProgress');
-  String homeNewTotalEntries(int newCount, int total) => _t('homeNewTotalEntries').replaceAll('{newCount}', '$newCount').replaceAll('{total}', '$total');
-  String get homeStudyNow => _t('homeStudyNow');
-  String get reviewOptionsTooltip => _t('reviewOptionsTooltip');
-  String get originalReview => _t('originalReview');
   String get dueForReview => _t('dueForReview');
   String get newLesson => _t('newLesson');
   String get homeRecentlyStudied => _t('homeRecentlyStudied');
   String get homeNoLessonsStudied => _t('homeNoLessonsStudied');
-  String get timeAgoJustNow => _t('timeAgoJustNow');
-  String timeAgoDays(int count) => _t('timeAgoDays').replaceAll('{count}', '$count');
-  String timeAgoHours(int count) => _t('timeAgoHours').replaceAll('{count}', '$count');
-  String timeAgoMinutes(int count) => _t('timeAgoMinutes').replaceAll('{count}', '$count');
 
   // Lessons
   String lessonsMasteredCount(int mastered, int total) => _t('lessonsMasteredCount').replaceAll('{mastered}', '$mastered').replaceAll('{total}', '$total');
@@ -144,57 +121,32 @@ class AppLocalizations {
   // Review (sentences_screen / native_first_sentences_screen)
   String get sentenceReviewTitle => _t('sentenceReviewTitle');
   String get translationExerciseTitle => _t('translationExerciseTitle');
-  String get syncAudioTooltip => _t('syncAudioTooltip');
-  String get syncCurrentSentence => _t('syncCurrentSentence');
-  String syncAllSentencesCount(int count) => _t('syncAllSentencesCount').replaceAll('{count}', '$count');
-  String get statsAndStreakTooltip => _t('statsAndStreakTooltip');
-  String reviewRemaining(int count) => _t('reviewRemaining').replaceAll('{count}', '$count');
   String get offlineShowingCached => _t('offlineShowingCached');
   String get offlineLoadNewSentences => _t('offlineLoadNewSentences');
-  String get downloadingAudio => _t('downloadingAudio');
   String get audioUnavailable => _t('audioUnavailable');
-  String get audioSynced => _t('audioSynced');
-  String syncedAudioCount(int count) => _t('syncedAudioCount').replaceAll('{count}', '$count');
   String get allCaughtUp => _t('allCaughtUp');
   String get noSentencesDue => _t('noSentencesDue');
-  String get showTranslation => _t('showTranslation');
-  String get hideTranslation => _t('hideTranslation');
   String showQa(int count) => _t('showQa').replaceAll('{count}', '$count');
   String get hideQa => _t('hideQa');
   String get howWellDidYouRemember => _t('howWellDidYouRemember');
-  String get scoreAgain => _t('scoreAgain');
-  String get scoreHard => _t('scoreHard');
-  String get scoreGood => _t('scoreGood');
-  String get scoreEasy => _t('scoreEasy');
   String get scoreSavedWillSync => _t('scoreSavedWillSync');
-  String scoreSavedLocallyError(String error) => _t('scoreSavedLocallyError').replaceAll('{error}', error);
-  String get translationAttemptHintWithEnter => _t('translationAttemptHintWithEnter');
   String get translationAttemptLabel => _t('translationAttemptLabel');
   String get translateNowButton => _t('translateNowButton');
   String get translationAttemptTitle => _t('translationAttemptTitle');
   String get saveAttemptsButton => _t('saveAttemptsButton');
-  String get translationAttemptHint => _t('translationAttemptHint');
   String get translationAttemptSaved => _t('translationAttemptSaved');
   String get translationAttemptSavedLocally => _t('translationAttemptSavedLocally');
-  String get translationAttemptSkip => _t('translationAttemptSkip');
   String get fontSizeSmall => _t('fontSizeSmall');
   String get fontSizeNormal => _t('fontSizeNormal');
   String get fontSizeLarge => _t('fontSizeLarge');
   String get fontSizeExtraLarge => _t('fontSizeExtraLarge');
 
   // Player
-  String get cycleVariantsOn => _t('cycleVariantsOn');
-  String get cycleVariantsOff => _t('cycleVariantsOff');
   String get previousBlock => _t('previousBlock');
   String get nextBlock => _t('nextBlock');
-  String get repeatCurrentBlock => _t('repeatCurrentBlock');
-  String get stopBlockRepeat => _t('stopBlockRepeat');
-  String get audioNotDownloadedYet => _t('audioNotDownloadedYet');
   String get audioNotDownloaded => _t('audioNotDownloaded');
   String get downloadingAudioWait => _t('downloadingAudioWait');
   String get contentNotAvailable => _t('contentNotAvailable');
-  String get noDiaryEntriesFound => _t('noDiaryEntriesFound');
-  String couldNotLoadDiaryEntry(String error) => _t('couldNotLoadDiaryEntry').replaceAll('{error}', error);
   String markedScore(String score) => _t('markedScore').replaceAll('{score}', score);
   String markedScoreWithInterval(String score, int days) => _t('markedScoreWithInterval').replaceAll('{score}', score).replaceAll('{days}', '$days');
 
@@ -206,7 +158,6 @@ class AppLocalizations {
   String get driveModeOfflineError => _t('driveModeOfflineError');
   String driveModeBlockOf(int current, int total) =>
       _t('driveModeBlockOf').replaceAll('{current}', '$current').replaceAll('{total}', '$total');
-  String get driveModeRepeatBlock => _t('driveModeRepeatBlock');
   String get driveModeSettingsButton => _t('driveModeSettingsButton');
   String get driveModeAudioPending => _t('driveModeAudioPending');
   String get driveModeConfigMissing => _t('driveModeConfigMissing');
@@ -217,7 +168,6 @@ class AppLocalizations {
   String get settingsAutoRepeatLessonSubtitle => _t('settingsAutoRepeatLessonSubtitle');
   String get settingsAutoCycleVariants => _t('settingsAutoCycleVariants');
   String get settingsAutoCycleVariantsSubtitle => _t('settingsAutoCycleVariantsSubtitle');
-  String get settingsMaintenance => _t('settingsMaintenance');
   String get settingsFixEverything => _t('settingsFixEverything');
   String get settingsFixEverythingSubtitle => _t('settingsFixEverythingSubtitle');
   String get settingsFillQaTranslations => _t('settingsFillQaTranslations');
@@ -240,28 +190,106 @@ class AppLocalizations {
   String get statsNoScores => _t('statsNoScores');
   String get statsScoreDistribution => _t('statsScoreDistribution');
 
+  String get today => _t('today');
+  String get closeButton => _t('closeButton');
+  String get playButton => _t('playButton');
+  String get pauseButton => _t('pauseButton');
+  String get discardButton => _t('discardButton');
+  String get textSize => _t('textSize');
+  String get showAnswer => _t('showAnswer');
+  String get back10Seconds => _t('back10Seconds');
+  String get forward10Seconds => _t('forward10Seconds');
+  String get repeatOff => _t('repeatOff');
+  String get repeatBlock => _t('repeatBlock');
+  String get repeatLesson => _t('repeatLesson');
+  String get restartLesson => _t('restartLesson');
+  String get showDiaryText => _t('showDiaryText');
+  String get listenToLesson => _t('listenToLesson');
+  String get noLessonYet => _t('noLessonYet');
+  String get lessonNotAvailable => _t('lessonNotAvailable');
+  String get dayNotAvailable => _t('dayNotAvailable');
+  String get syncPreparing => _t('syncPreparing');
+  String syncDownloading(int current, int total) => _t('syncDownloading').replaceAll('{current}', '$current').replaceAll('{total}', '$total');
+  String get syncCachingText => _t('syncCachingText');
+  String get generationRunning => _t('generationRunning');
+  String get generationDone => _t('generationDone');
+  String get generationFailed => _t('generationFailed');
+  String get generationUnavailable => _t('generationUnavailable');
+  String get generationDetails => _t('generationDetails');
+  String get diaryNewEntry => _t('diaryNewEntry');
+  String get diaryHint => _t('diaryHint');
+  String get diarySaveAndCreate => _t('diarySaveAndCreate');
+  String get diaryPastDays => _t('diaryPastDays');
+  String get diaryCreateMissing => _t('diaryCreateMissing');
+  String get diarySavedOffline => _t('diarySavedOffline');
+  String diaryNotSaved(String error) => _t('diaryNotSaved').replaceAll('{error}', error);
+  String get discardAttemptsQuestion => _t('discardAttemptsQuestion');
+  String get sentenceReviewSubtitle => _t('sentenceReviewSubtitle');
+  String get translationExerciseSubtitle => _t('translationExerciseSubtitle');
+  String get statsSubtitle => _t('statsSubtitle');
+  String get statsUnavailable => _t('statsUnavailable');
+  String get homeNew => _t('homeNew');
+  String get homeStartReview => _t('homeStartReview');
+  String intervalDays(int count) => _t('intervalDays').replaceAll('{count}', '$count');
+  String get scoreRejected => _t('scoreRejected');
+  String get downloadReviewAudio => _t('downloadReviewAudio');
+  String get settingsAppearance => _t('settingsAppearance');
+  String get settingsAdvanced => _t('settingsAdvanced');
+  String get themeSystem => _t('themeSystem');
+  String get themeLight => _t('themeLight');
+  String get themeDark => _t('themeDark');
+  String get driveModeGenerating => _t('driveModeGenerating');
+  String get driveModeSettingsSubtitle => _t('driveModeSettingsSubtitle');
+  String syncedFiles(int count) => _plural('syncedFiles', count);
+  String syncedAudioCount(int count) => _plural('syncedAudio', count);
+  String diaryEntrySaved(int count) => _plural('diaryEntrySaved', count);
+  String sentenceCount(int count) => _plural('sentenceCount', count);
+
+  /// The name of a lesson variant as the API spells it, e.g. `Enhanced`.
+  String variantName(String variant) {
+    final key = 'variant$variant';
+    return _strings['en']!.containsKey(key) ? _t(key) : variant;
+  }
+
+  /// `new`, `learning` or `mastered`.
+  String reviewStatus(String status) => switch (status) {
+        'learning' => _t('statusLearning'),
+        'mastered' => _t('statusMastered'),
+        _ => _t('statusNew'),
+      };
+
+  /// The name of an SM-2 score: 0, 2, 3 or 5.
+  String scoreLabel(int score) => switch (score) {
+        0 => _t('scoreAgain'),
+        2 => _t('scoreHard'),
+        3 => _t('scoreGood'),
+        _ => _t('scoreEasy'),
+      };
+
+  String timeAgo(Duration age) {
+    final (key, count) = age.inDays > 0
+        ? ('timeAgoDays', age.inDays)
+        : age.inHours > 0
+            ? ('timeAgoHours', age.inHours)
+            : age.inMinutes > 0
+                ? ('timeAgoMinutes', age.inMinutes)
+                : ('timeAgoJustNow', 0);
+    return _t(key).replaceAll('{count}', '$count');
+  }
+
   static const Map<String, Map<String, String>> _strings = {
     'en': {
       'appTitle': 'LingoDiary',
       'navDiary': 'Diary',
       'navLessons': 'Lessons',
-      'navSettings': 'Settings',
       'cancelButton': 'Cancel',
-      'syncAll': 'Sync All',
-      'syncInProgress': 'Sync in progress\u2026',
-      'syncCancelled': 'Cancelled.',
-      'syncFailed': 'Sync failed: {error}',
-      'syncedFiles': 'Synced {count} file(s) \u2713',
-      'noLessons': 'No lessons yet.\nTap Sync All to download.',
+      'syncAll': 'Download all lessons',
+      'syncCancelled': 'Download cancelled.',
+      'syncFailed': 'Download failed: {error}',
+      'noLessons': 'No lessons yet. Write in your diary to create the first one.',
       'serverUnreachable': 'Server unreachable \u2014 showing cached lessons',
-      'syncThisLesson': 'Sync this lesson',
-      'lessonSynced': 'Synced',
-      'audioNotSynced': 'Audio not synced yet \u2014 tap \u27f3 in the toolbar.',
-      'noContent': 'No content \u2014 tap Sync to download.',
-      'noDateInLesson': 'No date found in lesson name.',
-      'noDiarySentence': 'No diary entry found for {date}.\nMake sure the server has this entry.',
-      'loopOn': 'Loop: on',
-      'loopOff': 'Loop: off',
+      'syncThisLesson': 'Download this lesson',
+      'lessonSynced': 'On this device',
       'fontSizeTooltip': 'Font size ({size})',
       'loginServerUrl': 'Server URL',
       'loginServerHint': 'http://192.168.1.x:8084',
@@ -274,19 +302,15 @@ class AppLocalizations {
       'settingsTitle': 'Settings',
       'settingsAccount': 'Account',
       'settingsUsernameLabel': 'Username',
-      'settingsServerLabel': 'Server',
-      'settingsChangeServer': 'Change server URL',
       'settingsSave': 'Save',
       'settingsServerUpdated': 'Server URL updated',
-      'settingsSession': 'Session',
       'settingsSignOut': 'Sign out',
       'settingsSignOutSubtitle': 'Keeps all cached data on this device',
       'settingsSignOutTitle': 'Sign out',
       'settingsSignOutBody': 'Your locally cached lessons and diary data will be kept.\n\nSign out?',
-      'settingsData': 'Data',
       'settingsStorageLabel': 'Cache size',
       'settingsClearData': 'Clear all cached data',
-      'settingsClearDataSubtitle': 'Deletes downloaded lessons & diary cache from this device',
+      'settingsClearDataSubtitle': 'Deletes the lessons and texts stored here. Input that is not sent yet is kept.',
       'settingsClearDataTitle': 'Clear all cached data',
       'settingsClearDataBody': 'This will delete all downloaded lesson files (audio + text) and the local database cache.\n\nYou will remain signed in and can sync again from the server.\n\nThis cannot be undone. Continue?',
       'settingsClearButton': 'Clear',
@@ -294,17 +318,16 @@ class AppLocalizations {
       'settingsErrorClearing': 'Error clearing data: {error}',
       // Onboarding
       'homeWelcomeTitle': 'Get started',
-      'homeWelcomeBody': 'Write a few sentences about your day, then hit Generate Lessons. The app translates them and creates audio lessons in TPRS style.',
+      'homeWelcomeBody': 'Write a few sentences about your day, then tap Save and create lesson. The app translates them and creates audio lessons in TPRS style.',
       'homeWelcomeTip': 'Tip: simple sentences work best. "I went to the market. I bought bread." The app does the rest.',
-      'homeGoDiary': 'Write your first diary entry \u2192',
+      'homeGoDiary': 'Write in your diary',
       // Help
       'helpTitle': 'How it works',
-      'helpBody': '1. Go to Diary and write a few sentences about your day in your native language.\n\n2. Tap Generate Lessons. The server translates each sentence and records audio with Q\u0026A.\n\n3. Open Lessons and listen. Each sentence is highlighted as it plays. Tap any sentence to reveal the translation.\n\n4. Score yourself at the end of each lesson to track your mastery over time.',
+      'helpBody': '1. In Diary, write a few sentences about your day in your own language and tap Save and create lesson. The server translates them and records audio with questions and answers.\n\n2. In Lessons, listen. Each sentence is highlighted as it plays. Tap a sentence to see its translation.\n\n3. In Review, recall each sentence, show the answer, then score yourself. The score decides when the sentence comes back.',
       'helpClose': 'Got it',
       'retryButton': 'Retry',
       'refreshButton': 'Refresh',
       'addButton': 'Add',
-      'changeButton': 'Change',
       'editTooltip': 'Edit',
       'removeTooltip': 'Remove',
       'confirmTooltip': 'Confirm',
@@ -316,30 +339,15 @@ class AppLocalizations {
       'settingsTooltip': 'Settings',
       'navHome': 'Home',
       'navReview': 'Review',
-      'navReviewLessons': 'Review Lessons',
       'translationExercise': 'Translation Exercise',
-      'serverOnline': 'Server online',
       'serverOffline': 'Server offline',
       'serverUnreachableNoCache': 'Server unreachable — no cached data.',
-      'diaryDate': 'Diary date',
-      'diarySentencesFor': 'Sentences for {date}',
       'diaryTypeSentenceHint': 'Type a sentence…',
-      'diaryNoSentences': 'No sentences yet.',
-      'diarySaveToServer': 'Save to Server',
-      'diaryGenerateLessons': 'Generate Lessons',
-      'diaryGenerationStarting': 'Starting generation…',
       'diaryAddSentenceFirst': 'Add at least one sentence first.',
-      'diaryEntrySaved': '✓ Entry saved for {date} ({count} sentence(s))',
-      'diarySavedLocally': 'Saved locally. Will sync on next connection.\n{error}',
-      'diaryCouldNotConnect': 'Could not connect to server.',
       'loginConnectionError': 'Error: {error}\n\nCheck the server URL is correct and the server is reachable.',
       'homeProgress': 'Progress',
       'homeMastered': 'Mastered',
       'homeInProgress': 'In progress',
-      'homeNewTotalEntries': '{newCount} new • {total} total entries',
-      'homeStudyNow': 'Study Now',
-      'reviewOptionsTooltip': 'Review options',
-      'originalReview': 'Original Review',
       'dueForReview': 'Due for review',
       'newLesson': 'New lesson',
       'homeRecentlyStudied': 'Recently Studied',
@@ -351,21 +359,11 @@ class AppLocalizations {
       'lessonsMasteredCount': '{mastered}/{total} mastered',
       'sentenceReviewTitle': 'Sentence Review',
       'translationExerciseTitle': 'Translation Exercise',
-      'syncAudioTooltip': 'Sync audio',
-      'syncCurrentSentence': 'Sync current sentence',
-      'syncAllSentencesCount': 'Sync all ({count} sentences)',
-      'statsAndStreakTooltip': 'Stats & Streak',
-      'reviewRemaining': '{count} left',
-      'offlineShowingCached': 'Offline — showing cached review. Scores will sync when connected.',
-      'offlineLoadNewSentences': 'Offline — sync the app when connected to load new sentences.',
-      'downloadingAudio': 'Downloading audio…',
+      'offlineShowingCached': 'Offline. Your scores are sent when the server can be reached.',
+      'offlineLoadNewSentences': 'Offline. Connect to the server to load sentences to review.',
       'audioUnavailable': 'Audio unavailable',
-      'audioSynced': 'Audio synced',
-      'syncedAudioCount': 'Synced audio for {count} sentences',
       'allCaughtUp': 'All caught up!',
       'noSentencesDue': 'No sentences due for review right now.',
-      'showTranslation': 'Show translation',
-      'hideTranslation': 'Hide translation',
       'showQa': 'Show Q&A ({count} pairs)',
       'hideQa': 'Hide Q&A',
       'howWellDidYouRemember': 'How well did you remember?',
@@ -374,40 +372,28 @@ class AppLocalizations {
       'scoreGood': 'Good',
       'scoreEasy': 'Easy',
       'scoreSavedWillSync': 'Score saved (will sync when online)',
-      'scoreSavedLocallyError': 'Score saved locally — sync error: {error}',
-      'translationAttemptHintWithEnter': 'Your translation attempt (press Enter to reveal)',
-      'translationAttemptLabel': 'Your translation attempt',
-      'translateNowButton': 'Translate Now',
-      'translationAttemptTitle': 'Translation Attempts',
-      'saveAttemptsButton': 'Save Attempts',
-      'translationAttemptHint': 'Your translation attempt…',
-      'translationAttemptSaved': 'Translation attempts saved!',
-      'translationAttemptSavedLocally': 'Saved locally — will sync when online.',
-      'translationAttemptSkip': 'Skip',
+      'translationAttemptLabel': 'Your translation',
+      'translateNowButton': 'Translate it yourself meanwhile',
+      'translationAttemptTitle': 'Your translation',
+      'saveAttemptsButton': 'Save',
+      'translationAttemptSaved': 'Translations saved.',
+      'translationAttemptSavedLocally': 'Saved on this device. They are sent when the server can be reached.',
       'fontSizeSmall': 'Small',
       'fontSizeNormal': 'Normal',
       'fontSizeLarge': 'Large',
       'fontSizeExtraLarge': 'Extra Large',
-      'cycleVariantsOn': 'Cycle variants: on',
-      'cycleVariantsOff': 'Cycle variants: off',
       'previousBlock': 'Previous block',
       'nextBlock': 'Next block',
-      'repeatCurrentBlock': 'Repeat current block',
-      'stopBlockRepeat': 'Stop block repeat',
-      'audioNotDownloadedYet': '⏳ Audio not downloaded yet — syncing now, please wait…',
-      'audioNotDownloaded': 'Audio not downloaded — tap ▶ or sync ⟳ to download',
+      'audioNotDownloaded': 'The audio is not on this device yet.',
       'downloadingAudioWait': 'Downloading audio… please wait',
-      'contentNotAvailable': 'Content not available.\nSync the lesson to view it offline.',
-      'noDiaryEntriesFound': '(No diary entries found)',
-      'couldNotLoadDiaryEntry': 'Could not load diary entry.\nTap sync or check server connection.\n\nError: {error}',
+      'contentNotAvailable': 'The text of this lesson is not available offline.',
       'markedScore': 'Marked {score}',
       'markedScoreWithInterval': 'Marked {score} — next in {days} days',
       'settingsLessonPlayback': 'Lesson playback',
       'settingsAutoRepeatLesson': 'Auto-repeat lesson',
       'settingsAutoRepeatLessonSubtitle': 'Start each lesson with the repeat loop enabled by default',
-      'settingsAutoCycleVariants': 'Auto-cycle all variants',
+      'settingsAutoCycleVariants': 'Continue with the next variant',
       'settingsAutoCycleVariantsSubtitle': 'When a variant finishes, automatically play the next one: Original → Enhanced → Present → Future, then stop',
-      'settingsMaintenance': 'Maintenance',
       'settingsFixEverything': 'Fix everything',
       'settingsFixEverythingSubtitle': 'Sync diary, fill missing Q&A and rebuild audio timing in one go',
       'settingsFillQaTranslations': 'Fill missing Q&A translations',
@@ -419,7 +405,6 @@ class AppLocalizations {
       'settingsJobStarted': 'Started — this may take several minutes',
       'settingsJobError': 'Error: {error}',
       'statsTitle': 'Stats & Streak',
-      'refreshTooltipStats': 'Refresh',
       'dayStreak': 'day streak',
       'reviewedToday': '✓ {count} reviewed today',
       'noReviewsToday': 'No reviews yet today',
@@ -434,32 +419,87 @@ class AppLocalizations {
       'driveModeGenerateConfirm': 'Generate',
       'driveModeOfflineError': 'Drive Mode audio not available offline. Connect to sync.',
       'driveModeBlockOf': 'Block {current} of {total}',
-      'driveModeRepeatBlock': 'Repeat block',
       'driveModeSettingsButton': 'Generate Drive Mode audio (all lessons)',
       'driveModeAudioPending': 'Input audio pending',
       'driveModeConfigMissing': 'Drive Mode requires input_voice in server config',
+      'today': 'Today',
+      'closeButton': 'Close',
+      'playButton': 'Play',
+      'pauseButton': 'Pause',
+      'discardButton': 'Discard',
+      'textSize': 'Text size',
+      'showAnswer': 'Show answer',
+      'back10Seconds': 'Back 10 seconds',
+      'forward10Seconds': 'Forward 10 seconds',
+      'repeatOff': 'Repeat: off',
+      'repeatBlock': 'Repeat: this block',
+      'repeatLesson': 'Repeat: whole lesson',
+      'restartLesson': 'Restart lesson',
+      'showDiaryText': 'Show the diary text',
+      'variantOriginal': 'Original',
+      'variantEnhanced': 'Enhanced',
+      'variantPresent': 'Present',
+      'variantFuture': 'Future',
+      'listenToLesson': 'Listen to the lesson',
+      'noLessonYet': 'No lesson yet',
+      'lessonNotAvailable': 'This lesson is not available right now.',
+      'dayNotAvailable': 'This day could not be loaded. Check the connection to the server.',
+      'syncPreparing': 'Preparing the download…',
+      'syncDownloading': 'Downloading {current} of {total}…',
+      'syncCachingText': 'Downloading the lesson texts…',
+      'syncedFilesOne': '1 new file downloaded',
+      'syncedFilesOther': '{count} new files downloaded',
+      'syncedAudioOne': 'Audio ready for 1 sentence',
+      'syncedAudioOther': 'Audio ready for {count} sentences',
+      'generationRunning': 'Creating your lesson. You can keep using the app.',
+      'generationDone': 'Your lesson is ready.',
+      'generationFailed': 'The lesson could not be created. Your sentences are saved.',
+      'generationUnavailable': 'The server did not confirm the lesson. Try “Create missing lessons” in Diary later.',
+      'generationDetails': 'Details',
+      'diaryNewEntry': 'New entry',
+      'diaryHint': 'Write one sentence at a time. What you type is kept until you save it.',
+      'diarySaveAndCreate': 'Save and create lesson',
+      'diaryPastDays': 'Past days',
+      'diaryCreateMissing': 'Create missing lessons',
+      'diaryEntrySavedOne': '1 sentence saved.',
+      'diaryEntrySavedOther': '{count} sentences saved.',
+      'diarySavedOffline': 'Saved on this device. It is sent, and the lesson created, once the server can be reached.',
+      'diaryNotSaved': 'Not saved: {error}',
+      'discardAttemptsQuestion': 'Leave without saving your translations?',
+      'sentenceCountOne': '1 sentence',
+      'sentenceCountOther': '{count} sentences',
+      'sentenceReviewSubtitle': 'Hear a sentence and recall what it means',
+      'translationExerciseSubtitle': 'Read your own sentence and translate it',
+      'statsSubtitle': 'Your streak and your scores',
+      'statsUnavailable': 'Statistics need a connection to an up-to-date server.',
+      'statusNew': 'new',
+      'statusLearning': 'in progress',
+      'statusMastered': 'mastered',
+      'homeNew': 'New',
+      'homeStartReview': 'Start review',
+      'intervalDays': '{count} d',
+      'scoreRejected': 'Score not saved: this sentence is no longer on the server.',
+      'downloadReviewAudio': 'Download audio for this review',
+      'settingsAppearance': 'Appearance',
+      'settingsAdvanced': 'Advanced',
+      'themeSystem': 'System',
+      'themeLight': 'Light',
+      'themeDark': 'Dark',
+      'driveModeGenerating': 'Creating Drive Mode audio…',
+      'driveModeSettingsSubtitle': 'Records your own sentences too, for hands-free listening',
     },
     'fr': {
       'appTitle': 'LingoDiary',
       'navDiary': 'Journal',
       'navLessons': 'Le\u00e7ons',
-      'navSettings': 'Param\u00e8tres',
       'cancelButton': 'Annuler',
-      'syncAll': 'Tout synchroniser',
-      'syncInProgress': 'Synchronisation en cours\u2026',
-      'syncCancelled': 'Annul\u00e9.',
-      'syncFailed': '\u00c9chec de la sync\u00a0: {error}',
-      'syncedFiles': '{count} fichier(s) synchronis\u00e9(s) \u2713',
-      'noLessons': 'Aucune le\u00e7on.\nAppuyez sur \u00ab\u00a0Tout synchroniser\u00a0\u00bb.',
+      'syncAll': 'Télécharger toutes les leçons',
+      'syncCancelled': 'Téléchargement annulé.',
+      'syncFailed': 'Échec du téléchargement : {error}',
+      'noLessons': 'Aucune leçon pour l’instant. Écrivez dans votre journal pour créer la première.',
       'serverUnreachable': 'Serveur inaccessible \u2014 affichage du cache',
-      'syncThisLesson': 'Synchroniser cette le\u00e7on',
-      'lessonSynced': 'Synchronis\u00e9',
-      'audioNotSynced': 'Audio non synchronis\u00e9 \u2014 appuyez sur \u27f3 dans la barre.',
-      'noContent': 'Aucun contenu \u2014 appuyez sur Sync pour t\u00e9l\u00e9charger.',
-      'noDateInLesson': 'Aucune date trouv\u00e9e dans le nom de la le\u00e7on.',
-      'noDiarySentence': 'Aucune entr\u00e9e de journal pour {date}.\nV\u00e9rifiez que le serveur contient cette entr\u00e9e.',
-      'loopOn': 'Boucle\u00a0: activ\u00e9e',
-      'loopOff': 'Boucle\u00a0: d\u00e9sactiv\u00e9e',
+      'syncThisLesson': 'Télécharger cette leçon',
+      'lessonSynced': 'Sur cet appareil',
       'fontSizeTooltip': 'Taille police ({size})',
       'loginServerUrl': 'URL du serveur',
       'loginServerHint': 'http://192.168.1.x:8084',
@@ -472,19 +512,15 @@ class AppLocalizations {
       'settingsTitle': 'Param\u00e8tres',
       'settingsAccount': 'Compte',
       'settingsUsernameLabel': "Nom d'utilisateur",
-      'settingsServerLabel': 'Serveur',
-      'settingsChangeServer': "Modifier l'URL du serveur",
       'settingsSave': 'Enregistrer',
       'settingsServerUpdated': 'URL du serveur mise \u00e0 jour',
-      'settingsSession': 'Session',
       'settingsSignOut': 'Se d\u00e9connecter',
       'settingsSignOutSubtitle': 'Conserve toutes les donn\u00e9es en cache',
       'settingsSignOutTitle': 'Se d\u00e9connecter',
       'settingsSignOutBody': 'Vos le\u00e7ons et journal en cache seront conserv\u00e9s.\n\nSe d\u00e9connecter\u00a0?',
-      'settingsData': 'Donn\u00e9es',
       'settingsStorageLabel': 'Taille du cache',
       'settingsClearData': 'Effacer toutes les donn\u00e9es',
-      'settingsClearDataSubtitle': 'Supprime les le\u00e7ons et le cache du journal',
+      'settingsClearDataSubtitle': 'Supprime les leçons et textes stockés ici. Ce qui n’est pas encore envoyé est conservé.',
       'settingsClearDataTitle': 'Effacer toutes les donn\u00e9es',
       'settingsClearDataBody': 'Cela supprimera tous les fichiers de le\u00e7ons t\u00e9l\u00e9charg\u00e9s (audio + texte) et le cache de la base de donn\u00e9es locale.\n\nVous resterez connect\u00e9 et pourrez re-synchroniser depuis le serveur.\n\nCette action est irr\u00e9versible. Continuer\u00a0?',
       'settingsClearButton': 'Effacer',
@@ -492,17 +528,16 @@ class AppLocalizations {
       'settingsErrorClearing': 'Erreur lors de la suppression\u00a0: {error}',
       // Onboarding
       'homeWelcomeTitle': 'Commencer',
-      'homeWelcomeBody': '\u00c9crivez quelques phrases sur votre journ\u00e9e, puis appuyez sur G\u00e9n\u00e9rer des le\u00e7ons. L\u2019application les traduit et cr\u00e9e des le\u00e7ons audio en style TPRS.',
+      'homeWelcomeBody': 'Écrivez quelques phrases sur votre journée, puis appuyez sur Enregistrer et créer la leçon. L’application les traduit et crée des leçons audio en style TPRS.',
       'homeWelcomeTip': 'Astuce\u00a0: les phrases simples fonctionnent le mieux. \u00ab\u00a0Je suis all\u00e9 au march\u00e9. J\u2019ai achet\u00e9 du pain.\u00a0\u00bb L\u2019application fait le reste.',
-      'homeGoDiary': '\u00c9crire ma premi\u00e8re entr\u00e9e \u2192',
+      'homeGoDiary': 'Écrire dans le journal',
       // Help
       'helpTitle': 'Comment \u00e7a marche',
-      'helpBody': '1. Allez dans Journal et \u00e9crivez quelques phrases sur votre journ\u00e9e dans votre langue maternelle.\n\n2. Appuyez sur G\u00e9n\u00e9rer des le\u00e7ons. Le serveur traduit chaque phrase et enregistre l\u2019audio avec des questions-r\u00e9ponses.\n\n3. Ouvrez Le\u00e7ons et \u00e9coutez. Chaque phrase est mise en \u00e9vidence pendant la lecture. Appuyez sur une phrase pour r\u00e9v\u00e9ler la traduction.\n\n4. Notez-vous \u00e0 la fin de chaque le\u00e7on pour suivre votre progression.',
+      'helpBody': '1. Dans Journal, écrivez quelques phrases sur votre journée dans votre langue, puis appuyez sur Enregistrer et créer la leçon. Le serveur les traduit et enregistre l’audio avec des questions et des réponses.\n\n2. Dans Leçons, écoutez. Chaque phrase est mise en évidence pendant la lecture. Appuyez sur une phrase pour voir sa traduction.\n\n3. Dans Révision, retrouvez chaque phrase, affichez la réponse, puis notez-vous. Le score détermine quand la phrase reviendra.',
       'helpClose': 'Compris',
       'retryButton': 'Réessayer',
       'refreshButton': 'Actualiser',
       'addButton': 'Ajouter',
-      'changeButton': 'Modifier',
       'editTooltip': 'Modifier',
       'removeTooltip': 'Supprimer',
       'confirmTooltip': 'Confirmer',
@@ -514,30 +549,15 @@ class AppLocalizations {
       'settingsTooltip': 'Paramètres',
       'navHome': 'Accueil',
       'navReview': 'Révision',
-      'navReviewLessons': 'Réviser les leçons',
       'translationExercise': 'Exercice de traduction',
-      'serverOnline': 'Serveur en ligne',
       'serverOffline': 'Serveur hors ligne',
       'serverUnreachableNoCache': 'Serveur inaccessible — aucune donnée en cache.',
-      'diaryDate': 'Date du journal',
-      'diarySentencesFor': 'Phrases pour {date}',
       'diaryTypeSentenceHint': 'Écrivez une phrase…',
-      'diaryNoSentences': 'Aucune phrase pour l’instant.',
-      'diarySaveToServer': 'Enregistrer sur le serveur',
-      'diaryGenerateLessons': 'Générer les leçons',
-      'diaryGenerationStarting': 'Démarrage de la génération…',
       'diaryAddSentenceFirst': 'Ajoutez au moins une phrase d’abord.',
-      'diaryEntrySaved': '✓ Entrée enregistrée pour {date} ({count} phrase(s))',
-      'diarySavedLocally': 'Enregistré localement. Sera synchronisé à la prochaine connexion.\n{error}',
-      'diaryCouldNotConnect': 'Impossible de se connecter au serveur.',
       'loginConnectionError': 'Erreur : {error}\n\nVérifiez que l’URL du serveur est correcte et que le serveur est accessible.',
       'homeProgress': 'Progression',
       'homeMastered': 'Maîtrisé',
       'homeInProgress': 'En cours',
-      'homeNewTotalEntries': '{newCount} nouveau(x) • {total} entrée(s) au total',
-      'homeStudyNow': 'Étudier maintenant',
-      'reviewOptionsTooltip': 'Options de révision',
-      'originalReview': 'Révision originale',
       'dueForReview': 'À réviser',
       'newLesson': 'Nouvelle leçon',
       'homeRecentlyStudied': 'Récemment étudié',
@@ -549,21 +569,11 @@ class AppLocalizations {
       'lessonsMasteredCount': '{mastered}/{total} maîtrisé(s)',
       'sentenceReviewTitle': 'Révision de phrases',
       'translationExerciseTitle': 'Exercice de traduction',
-      'syncAudioTooltip': 'Synchroniser l’audio',
-      'syncCurrentSentence': 'Synchroniser la phrase actuelle',
-      'syncAllSentencesCount': 'Synchroniser tout ({count} phrases)',
-      'statsAndStreakTooltip': 'Stats & Série',
-      'reviewRemaining': '{count} restant(s)',
-      'offlineShowingCached': 'Hors ligne — révision en cache. Les scores seront synchronisés quand connecté.',
-      'offlineLoadNewSentences': 'Hors ligne — synchronisez l’app quand connecté pour charger de nouvelles phrases.',
-      'downloadingAudio': 'Téléchargement de l’audio…',
+      'offlineShowingCached': 'Hors ligne. Vos scores seront envoyés dès que le serveur sera accessible.',
+      'offlineLoadNewSentences': 'Hors ligne. Connectez-vous au serveur pour charger des phrases à réviser.',
       'audioUnavailable': 'Audio non disponible',
-      'audioSynced': 'Audio synchronisé',
-      'syncedAudioCount': 'Audio synchronisé pour {count} phrase(s)',
       'allCaughtUp': 'Tout à jour !',
       'noSentencesDue': 'Aucune phrase à réviser pour l’instant.',
-      'showTranslation': 'Afficher la traduction',
-      'hideTranslation': 'Masquer la traduction',
       'showQa': 'Afficher Q&R ({count} paires)',
       'hideQa': 'Masquer Q&R',
       'howWellDidYouRemember': 'Dans quelle mesure vous en souvenez-vous ?',
@@ -572,40 +582,28 @@ class AppLocalizations {
       'scoreGood': 'Bien',
       'scoreEasy': 'Facile',
       'scoreSavedWillSync': 'Score enregistré (sera synchronisé quand connecté)',
-      'scoreSavedLocallyError': 'Score enregistré localement — erreur de sync : {error}',
-      'translationAttemptHintWithEnter': 'Votre tentative de traduction (appuyez sur Entrée pour révéler)',
-      'translationAttemptLabel': 'Votre tentative de traduction',
-      'translateNowButton': 'Traduire maintenant',
-      'translationAttemptTitle': 'Tentatives de traduction',
-      'saveAttemptsButton': 'Enregistrer les tentatives',
-      'translationAttemptHint': 'Votre tentative de traduction…',
-      'translationAttemptSaved': 'Tentatives de traduction enregistrées !',
-      'translationAttemptSavedLocally': 'Enregistré localement — sera synchronisé en ligne.',
-      'translationAttemptSkip': 'Ignorer',
+      'translationAttemptLabel': 'Votre traduction',
+      'translateNowButton': 'La traduire vous-même en attendant',
+      'translationAttemptTitle': 'Votre traduction',
+      'saveAttemptsButton': 'Enregistrer',
+      'translationAttemptSaved': 'Traductions enregistrées.',
+      'translationAttemptSavedLocally': 'Enregistrées sur cet appareil. Elles seront envoyées dès que le serveur sera accessible.',
       'fontSizeSmall': 'Petit',
       'fontSizeNormal': 'Normal',
       'fontSizeLarge': 'Grand',
       'fontSizeExtraLarge': 'Très grand',
-      'cycleVariantsOn': 'Cycle de variantes : activé',
-      'cycleVariantsOff': 'Cycle de variantes : désactivé',
       'previousBlock': 'Bloc précédent',
       'nextBlock': 'Bloc suivant',
-      'repeatCurrentBlock': 'Répéter le bloc actuel',
-      'stopBlockRepeat': 'Arrêter la répétition du bloc',
-      'audioNotDownloadedYet': '⏳ Audio non téléchargé — synchronisation en cours, veuillez patienter…',
-      'audioNotDownloaded': 'Audio non téléchargé — appuyez sur ▶ ou synchronisez ⟳ pour télécharger',
+      'audioNotDownloaded': 'L’audio n’est pas encore sur cet appareil.',
       'downloadingAudioWait': 'Téléchargement de l’audio… veuillez patienter',
-      'contentNotAvailable': 'Contenu non disponible.\nSynchronisez la leçon pour la consulter hors ligne.',
-      'noDiaryEntriesFound': '(Aucune entrée de journal trouvée)',
-      'couldNotLoadDiaryEntry': 'Impossible de charger l’entrée du journal.\nAppuyez sur sync ou vérifiez la connexion au serveur.\n\nErreur : {error}',
+      'contentNotAvailable': 'Le texte de cette leçon n’est pas disponible hors ligne.',
       'markedScore': 'Noté {score}',
       'markedScoreWithInterval': 'Noté {score} — suivant dans {days} jours',
       'settingsLessonPlayback': 'Lecture des leçons',
       'settingsAutoRepeatLesson': 'Répétition automatique',
       'settingsAutoRepeatLessonSubtitle': 'Commencer chaque leçon avec la boucle de répétition activée par défaut',
-      'settingsAutoCycleVariants': 'Cycle automatique des variantes',
+      'settingsAutoCycleVariants': 'Enchaîner les variantes',
       'settingsAutoCycleVariantsSubtitle': 'Quand une variante se termine, passer automatiquement à la suivante : Original → Amélioré → Présent → Futur, puis s’arrêter',
-      'settingsMaintenance': 'Maintenance',
       'settingsFixEverything': 'Tout corriger',
       'settingsFixEverythingSubtitle': 'Synchroniser le journal, remplir les Q&R manquants et reconstruire le timing audio en une fois',
       'settingsFillQaTranslations': 'Remplir les traductions Q&R manquantes',
@@ -631,32 +629,87 @@ class AppLocalizations {
       'driveModeGenerateConfirm': 'Générer',
       'driveModeOfflineError': 'Audio du mode conduite non disponible hors ligne.',
       'driveModeBlockOf': 'Bloc {current} sur {total}',
-      'driveModeRepeatBlock': 'Répéter le bloc',
       'driveModeSettingsButton': 'Générer l\'audio du mode conduite (toutes leçons)',
       'driveModeAudioPending': 'Audio natif en attente',
       'driveModeConfigMissing': 'Le mode conduite nécessite input_voice dans la config',
+      'today': 'Aujourd’hui',
+      'closeButton': 'Fermer',
+      'playButton': 'Lire',
+      'pauseButton': 'Pause',
+      'discardButton': 'Abandonner',
+      'textSize': 'Taille du texte',
+      'showAnswer': 'Afficher la réponse',
+      'back10Seconds': 'Reculer de 10 secondes',
+      'forward10Seconds': 'Avancer de 10 secondes',
+      'repeatOff': 'Répétition : désactivée',
+      'repeatBlock': 'Répétition : ce bloc',
+      'repeatLesson': 'Répétition : toute la leçon',
+      'restartLesson': 'Recommencer la leçon',
+      'showDiaryText': 'Afficher le texte du journal',
+      'variantOriginal': 'Original',
+      'variantEnhanced': 'Amélioré',
+      'variantPresent': 'Présent',
+      'variantFuture': 'Futur',
+      'listenToLesson': 'Écouter la leçon',
+      'noLessonYet': 'Pas encore de leçon',
+      'lessonNotAvailable': 'Cette leçon n’est pas disponible pour le moment.',
+      'dayNotAvailable': 'Impossible de charger cette journée. Vérifiez la connexion au serveur.',
+      'syncPreparing': 'Préparation du téléchargement…',
+      'syncDownloading': 'Téléchargement {current} sur {total}…',
+      'syncCachingText': 'Téléchargement des textes…',
+      'syncedFilesOne': '1 nouveau fichier téléchargé',
+      'syncedFilesOther': '{count} nouveaux fichiers téléchargés',
+      'syncedAudioOne': 'Audio prêt pour 1 phrase',
+      'syncedAudioOther': 'Audio prêt pour {count} phrases',
+      'generationRunning': 'Création de votre leçon. Vous pouvez continuer à utiliser l’application.',
+      'generationDone': 'Votre leçon est prête.',
+      'generationFailed': 'La leçon n’a pas pu être créée. Vos phrases sont enregistrées.',
+      'generationUnavailable': 'Le serveur n’a pas confirmé la leçon. Réessayez plus tard avec « Créer les leçons manquantes » dans Journal.',
+      'generationDetails': 'Détails',
+      'diaryNewEntry': 'Nouvelle entrée',
+      'diaryHint': 'Écrivez une phrase à la fois. Votre texte est conservé jusqu’à l’enregistrement.',
+      'diarySaveAndCreate': 'Enregistrer et créer la leçon',
+      'diaryPastDays': 'Jours précédents',
+      'diaryCreateMissing': 'Créer les leçons manquantes',
+      'diaryEntrySavedOne': '1 phrase enregistrée.',
+      'diaryEntrySavedOther': '{count} phrases enregistrées.',
+      'diarySavedOffline': 'Enregistré sur cet appareil. L’envoi et la création de la leçon se feront dès que le serveur sera accessible.',
+      'diaryNotSaved': 'Non enregistré : {error}',
+      'discardAttemptsQuestion': 'Quitter sans enregistrer vos traductions ?',
+      'sentenceCountOne': '1 phrase',
+      'sentenceCountOther': '{count} phrases',
+      'sentenceReviewSubtitle': 'Écoutez une phrase et retrouvez son sens',
+      'translationExerciseSubtitle': 'Lisez votre propre phrase et traduisez-la',
+      'statsSubtitle': 'Votre série et vos scores',
+      'statsUnavailable': 'Les statistiques nécessitent une connexion à un serveur à jour.',
+      'statusNew': 'nouvelle',
+      'statusLearning': 'en cours',
+      'statusMastered': 'maîtrisée',
+      'homeNew': 'Nouveau',
+      'homeStartReview': 'Commencer la révision',
+      'intervalDays': '{count} j',
+      'scoreRejected': 'Score non enregistré : cette phrase n’est plus sur le serveur.',
+      'downloadReviewAudio': 'Télécharger l’audio de cette révision',
+      'settingsAppearance': 'Apparence',
+      'settingsAdvanced': 'Avancé',
+      'themeSystem': 'Système',
+      'themeLight': 'Clair',
+      'themeDark': 'Sombre',
+      'driveModeGenerating': 'Création de l’audio du mode conduite…',
+      'driveModeSettingsSubtitle': 'Enregistre aussi vos propres phrases, pour une écoute mains libres',
     },
     'es': {
       'appTitle': 'LingoDiary',
       'navDiary': 'Diario',
       'navLessons': 'Lecciones',
-      'navSettings': 'Ajustes',
       'cancelButton': 'Cancelar',
-      'syncAll': 'Sincronizar todo',
-      'syncInProgress': 'Sincronizando\u2026',
-      'syncCancelled': 'Cancelado.',
-      'syncFailed': 'Error de sincronizaci\u00f3n: {error}',
-      'syncedFiles': '{count} archivo(s) sincronizado(s) \u2713',
-      'noLessons': 'Sin lecciones todav\u00eda.\nPulsa Sincronizar todo para descargar.',
+      'syncAll': 'Descargar todas las lecciones',
+      'syncCancelled': 'Descarga cancelada.',
+      'syncFailed': 'Error al descargar: {error}',
+      'noLessons': 'Aún no hay lecciones. Escribe en tu diario para crear la primera.',
       'serverUnreachable': 'Servidor no disponible \u2014 mostrando cach\u00e9',
-      'syncThisLesson': 'Sincronizar esta lecci\u00f3n',
-      'lessonSynced': 'Sincronizado',
-      'audioNotSynced': 'Audio no sincronizado \u2014 pulsa \u27f3 en la barra.',
-      'noContent': 'Sin contenido \u2014 pulsa Sincronizar para descargar.',
-      'noDateInLesson': 'No se encontr\u00f3 fecha en el nombre de la lecci\u00f3n.',
-      'noDiarySentence': 'No se encontr\u00f3 entrada de diario para {date}.\nAseg\u00farate de que el servidor tenga esta entrada.',
-      'loopOn': 'Bucle: activado',
-      'loopOff': 'Bucle: desactivado',
+      'syncThisLesson': 'Descargar esta lección',
+      'lessonSynced': 'En este dispositivo',
       'fontSizeTooltip': 'Tama\u00f1o de fuente ({size})',
       'loginServerUrl': 'URL del servidor',
       'loginServerHint': 'http://192.168.1.x:8084',
@@ -669,19 +722,15 @@ class AppLocalizations {
       'settingsTitle': 'Ajustes',
       'settingsAccount': 'Cuenta',
       'settingsUsernameLabel': 'Usuario',
-      'settingsServerLabel': 'Servidor',
-      'settingsChangeServer': 'Cambiar URL del servidor',
       'settingsSave': 'Guardar',
       'settingsServerUpdated': 'URL del servidor actualizada',
-      'settingsSession': 'Sesi\u00f3n',
       'settingsSignOut': 'Cerrar sesi\u00f3n',
       'settingsSignOutSubtitle': 'Conserva todos los datos en cach\u00e9',
       'settingsSignOutTitle': 'Cerrar sesi\u00f3n',
       'settingsSignOutBody': 'Tus lecciones y diario en cach\u00e9 se conservar\u00e1n.\n\n\u00bfCerrar sesi\u00f3n?',
-      'settingsData': 'Datos',
       'settingsStorageLabel': 'Tama\u00f1o de cach\u00e9',
       'settingsClearData': 'Borrar todos los datos',
-      'settingsClearDataSubtitle': 'Elimina lecciones descargadas y cach\u00e9 del diario',
+      'settingsClearDataSubtitle': 'Elimina las lecciones y textos guardados aquí. Lo que aún no se ha enviado se conserva.',
       'settingsClearDataTitle': 'Borrar todos los datos',
       'settingsClearDataBody': 'Esto eliminar\u00e1 todos los archivos de lecci\u00f3n descargados (audio + texto) y la cach\u00e9 de la base de datos local.\n\nPermanecer\u00e1s conectado y podr\u00e1s volver a sincronizar desde el servidor.\n\nEsta acci\u00f3n no se puede deshacer. \u00bfContinuar?',
       'settingsClearButton': 'Borrar',
@@ -689,17 +738,16 @@ class AppLocalizations {
       'settingsErrorClearing': 'Error al borrar datos: {error}',
       // Onboarding
       'homeWelcomeTitle': 'Empezar',
-      'homeWelcomeBody': 'Escribe algunas frases sobre tu d\u00eda y pulsa Generar lecciones. La app las traduce y crea lecciones de audio en estilo TPRS.',
+      'homeWelcomeBody': 'Escribe algunas frases sobre tu día y pulsa Guardar y crear la lección. La app las traduce y crea lecciones de audio en estilo TPRS.',
       'homeWelcomeTip': 'Consejo: las frases simples funcionan mejor. \u00abFui al mercado. Compr\u00e9 pan.\u00bb La app hace el resto.',
-      'homeGoDiary': 'Escribe tu primera entrada \u2192',
+      'homeGoDiary': 'Escribir en el diario',
       // Help
       'helpTitle': 'C\u00f3mo funciona',
-      'helpBody': '1. Ve a Diario y escribe algunas frases sobre tu d\u00eda en tu idioma nativo.\n\n2. Pulsa Generar lecciones. El servidor traduce cada frase y graba el audio con preguntas y respuestas.\n\n3. Abre Lecciones y escucha. Cada frase se resalta mientras se reproduce. Pulsa una frase para ver la traducci\u00f3n.\n\n4. Punt\u00faate al final de cada lecci\u00f3n para seguir tu progreso.',
+      'helpBody': '1. En Diario, escribe algunas frases sobre tu día en tu idioma y pulsa Guardar y crear la lección. El servidor las traduce y graba el audio con preguntas y respuestas.\n\n2. En Lecciones, escucha. Cada frase se resalta mientras suena. Pulsa una frase para ver su traducción.\n\n3. En Revisión, recuerda cada frase, muestra la respuesta y puntúate. La puntuación decide cuándo vuelve la frase.',
       'helpClose': 'Entendido',
       'retryButton': 'Reintentar',
       'refreshButton': 'Actualizar',
       'addButton': 'Añadir',
-      'changeButton': 'Cambiar',
       'editTooltip': 'Editar',
       'removeTooltip': 'Eliminar',
       'confirmTooltip': 'Confirmar',
@@ -711,30 +759,15 @@ class AppLocalizations {
       'settingsTooltip': 'Ajustes',
       'navHome': 'Inicio',
       'navReview': 'Revisión',
-      'navReviewLessons': 'Revisar lecciones',
       'translationExercise': 'Ejercicio de traducción',
-      'serverOnline': 'Servidor en línea',
       'serverOffline': 'Servidor sin conexión',
       'serverUnreachableNoCache': 'Servidor no disponible — sin datos en caché.',
-      'diaryDate': 'Fecha del diario',
-      'diarySentencesFor': 'Frases para {date}',
       'diaryTypeSentenceHint': 'Escribe una frase…',
-      'diaryNoSentences': 'Aún no hay frases.',
-      'diarySaveToServer': 'Guardar en el servidor',
-      'diaryGenerateLessons': 'Generar lecciones',
-      'diaryGenerationStarting': 'Iniciando generación…',
       'diaryAddSentenceFirst': 'Añade al menos una frase primero.',
-      'diaryEntrySaved': '✓ Entrada guardada para {date} ({count} frase(s))',
-      'diarySavedLocally': 'Guardado localmente. Se sincronizará en la próxima conexión.\n{error}',
-      'diaryCouldNotConnect': 'No se pudo conectar al servidor.',
       'loginConnectionError': 'Error: {error}\n\nVerifica que la URL del servidor sea correcta y que el servidor sea accesible.',
       'homeProgress': 'Progreso',
       'homeMastered': 'Dominado',
       'homeInProgress': 'En progreso',
-      'homeNewTotalEntries': '{newCount} nuevo(s) • {total} entrada(s) en total',
-      'homeStudyNow': 'Estudiar ahora',
-      'reviewOptionsTooltip': 'Opciones de revisión',
-      'originalReview': 'Revisión original',
       'dueForReview': 'Para revisar',
       'newLesson': 'Nueva lección',
       'homeRecentlyStudied': 'Estudiado recientemente',
@@ -746,21 +779,11 @@ class AppLocalizations {
       'lessonsMasteredCount': '{mastered}/{total} dominado(s)',
       'sentenceReviewTitle': 'Revisión de frases',
       'translationExerciseTitle': 'Ejercicio de traducción',
-      'syncAudioTooltip': 'Sincronizar audio',
-      'syncCurrentSentence': 'Sincronizar frase actual',
-      'syncAllSentencesCount': 'Sincronizar todo ({count} frases)',
-      'statsAndStreakTooltip': 'Estadísticas y racha',
-      'reviewRemaining': '{count} restante(s)',
-      'offlineShowingCached': 'Sin conexión — mostrando revisión en caché. Las puntuaciones se sincronizarán al conectarse.',
-      'offlineLoadNewSentences': 'Sin conexión — sincroniza la app al conectarte para cargar nuevas frases.',
-      'downloadingAudio': 'Descargando audio…',
+      'offlineShowingCached': 'Sin conexión. Tus puntuaciones se enviarán cuando el servidor esté disponible.',
+      'offlineLoadNewSentences': 'Sin conexión. Conéctate al servidor para cargar frases que revisar.',
       'audioUnavailable': 'Audio no disponible',
-      'audioSynced': 'Audio sincronizado',
-      'syncedAudioCount': 'Audio sincronizado para {count} frase(s)',
       'allCaughtUp': '¡Todo al día!',
       'noSentencesDue': 'No hay frases pendientes de revisión ahora mismo.',
-      'showTranslation': 'Mostrar traducción',
-      'hideTranslation': 'Ocultar traducción',
       'showQa': 'Mostrar P&R ({count} pares)',
       'hideQa': 'Ocultar P&R',
       'howWellDidYouRemember': '¿Qué tan bien lo recordaste?',
@@ -769,40 +792,28 @@ class AppLocalizations {
       'scoreGood': 'Bien',
       'scoreEasy': 'Fácil',
       'scoreSavedWillSync': 'Puntuación guardada (se sincronizará al conectarse)',
-      'scoreSavedLocallyError': 'Puntuación guardada localmente — error de sincronización: {error}',
-      'translationAttemptHintWithEnter': 'Tu intento de traducción (presiona Enter para revelar)',
-      'translationAttemptLabel': 'Tu intento de traducción',
-      'translateNowButton': 'Traducir ahora',
-      'translationAttemptTitle': 'Intentos de traducción',
-      'saveAttemptsButton': 'Guardar intentos',
-      'translationAttemptHint': 'Tu intento de traducción…',
-      'translationAttemptSaved': '¡Intentos de traducción guardados!',
-      'translationAttemptSavedLocally': 'Guardado localmente — se sincronizará cuando esté en línea.',
-      'translationAttemptSkip': 'Omitir',
+      'translationAttemptLabel': 'Tu traducción',
+      'translateNowButton': 'Traducirla tú mientras tanto',
+      'translationAttemptTitle': 'Tu traducción',
+      'saveAttemptsButton': 'Guardar',
+      'translationAttemptSaved': 'Traducciones guardadas.',
+      'translationAttemptSavedLocally': 'Guardadas en este dispositivo. Se enviarán cuando el servidor esté disponible.',
       'fontSizeSmall': 'Pequeño',
       'fontSizeNormal': 'Normal',
       'fontSizeLarge': 'Grande',
       'fontSizeExtraLarge': 'Extra grande',
-      'cycleVariantsOn': 'Ciclo de variantes: activado',
-      'cycleVariantsOff': 'Ciclo de variantes: desactivado',
       'previousBlock': 'Bloque anterior',
       'nextBlock': 'Siguiente bloque',
-      'repeatCurrentBlock': 'Repetir bloque actual',
-      'stopBlockRepeat': 'Detener repetición de bloque',
-      'audioNotDownloadedYet': '⏳ Audio no descargado — sincronizando, espera…',
-      'audioNotDownloaded': 'Audio no descargado — pulsa ▶ o sincroniza ⟳ para descargar',
+      'audioNotDownloaded': 'El audio aún no está en este dispositivo.',
       'downloadingAudioWait': 'Descargando audio… por favor espera',
-      'contentNotAvailable': 'Contenido no disponible.\nSincroniza la lección para verla sin conexión.',
-      'noDiaryEntriesFound': '(No se encontraron entradas de diario)',
-      'couldNotLoadDiaryEntry': 'No se pudo cargar la entrada del diario.\nToca sincronizar o verifica la conexión al servidor.\n\nError: {error}',
+      'contentNotAvailable': 'El texto de esta lección no está disponible sin conexión.',
       'markedScore': 'Marcado {score}',
       'markedScoreWithInterval': 'Marcado {score} — próximo en {days} días',
       'settingsLessonPlayback': 'Reproducción de lecciones',
       'settingsAutoRepeatLesson': 'Repetición automática',
       'settingsAutoRepeatLessonSubtitle': 'Iniciar cada lección con el bucle de repetición activado por defecto',
-      'settingsAutoCycleVariants': 'Ciclo automático de variantes',
+      'settingsAutoCycleVariants': 'Continuar con la siguiente variante',
       'settingsAutoCycleVariantsSubtitle': 'Cuando termina una variante, reproducir automáticamente la siguiente: Original → Mejorada → Presente → Futuro, luego parar',
-      'settingsMaintenance': 'Mantenimiento',
       'settingsFixEverything': 'Arreglar todo',
       'settingsFixEverythingSubtitle': 'Sincronizar diario, completar P&R faltantes y reconstruir el timing de audio en un solo paso',
       'settingsFillQaTranslations': 'Completar traducciones P&R faltantes',
@@ -828,10 +839,74 @@ class AppLocalizations {
       'driveModeGenerateConfirm': 'Generar',
       'driveModeOfflineError': 'Audio del modo conducción no disponible sin conexión.',
       'driveModeBlockOf': 'Bloque {current} de {total}',
-      'driveModeRepeatBlock': 'Repetir bloque',
       'driveModeSettingsButton': 'Generar audio del modo conducción (todas las lecciones)',
       'driveModeAudioPending': 'Audio nativo pendiente',
       'driveModeConfigMissing': 'El modo conducción requiere input_voice en la configuración',
+      'today': 'Hoy',
+      'closeButton': 'Cerrar',
+      'playButton': 'Reproducir',
+      'pauseButton': 'Pausa',
+      'discardButton': 'Descartar',
+      'textSize': 'Tamaño del texto',
+      'showAnswer': 'Mostrar respuesta',
+      'back10Seconds': 'Retroceder 10 segundos',
+      'forward10Seconds': 'Avanzar 10 segundos',
+      'repeatOff': 'Repetir: desactivado',
+      'repeatBlock': 'Repetir: este bloque',
+      'repeatLesson': 'Repetir: toda la lección',
+      'restartLesson': 'Reiniciar la lección',
+      'showDiaryText': 'Mostrar el texto del diario',
+      'variantOriginal': 'Original',
+      'variantEnhanced': 'Mejorada',
+      'variantPresent': 'Presente',
+      'variantFuture': 'Futuro',
+      'listenToLesson': 'Escuchar la lección',
+      'noLessonYet': 'Aún sin lección',
+      'lessonNotAvailable': 'Esta lección no está disponible ahora mismo.',
+      'dayNotAvailable': 'No se pudo cargar este día. Comprueba la conexión con el servidor.',
+      'syncPreparing': 'Preparando la descarga…',
+      'syncDownloading': 'Descargando {current} de {total}…',
+      'syncCachingText': 'Descargando los textos…',
+      'syncedFilesOne': '1 archivo nuevo descargado',
+      'syncedFilesOther': '{count} archivos nuevos descargados',
+      'syncedAudioOne': 'Audio listo para 1 frase',
+      'syncedAudioOther': 'Audio listo para {count} frases',
+      'generationRunning': 'Creando tu lección. Puedes seguir usando la app.',
+      'generationDone': 'Tu lección está lista.',
+      'generationFailed': 'No se pudo crear la lección. Tus frases están guardadas.',
+      'generationUnavailable': 'El servidor no confirmó la lección. Prueba más tarde «Crear lecciones que faltan» en Diario.',
+      'generationDetails': 'Detalles',
+      'diaryNewEntry': 'Nueva entrada',
+      'diaryHint': 'Escribe una frase cada vez. Tu texto se conserva hasta que lo guardes.',
+      'diarySaveAndCreate': 'Guardar y crear la lección',
+      'diaryPastDays': 'Días anteriores',
+      'diaryCreateMissing': 'Crear lecciones que faltan',
+      'diaryEntrySavedOne': '1 frase guardada.',
+      'diaryEntrySavedOther': '{count} frases guardadas.',
+      'diarySavedOffline': 'Guardado en este dispositivo. Se enviará y se creará la lección cuando el servidor esté disponible.',
+      'diaryNotSaved': 'No guardado: {error}',
+      'discardAttemptsQuestion': '¿Salir sin guardar tus traducciones?',
+      'sentenceCountOne': '1 frase',
+      'sentenceCountOther': '{count} frases',
+      'sentenceReviewSubtitle': 'Escucha una frase y recuerda qué significa',
+      'translationExerciseSubtitle': 'Lee tu propia frase y tradúcela',
+      'statsSubtitle': 'Tu racha y tus puntuaciones',
+      'statsUnavailable': 'Las estadísticas necesitan conexión con un servidor actualizado.',
+      'statusNew': 'nueva',
+      'statusLearning': 'en progreso',
+      'statusMastered': 'dominada',
+      'homeNew': 'Nuevo',
+      'homeStartReview': 'Empezar revisión',
+      'intervalDays': '{count} d',
+      'scoreRejected': 'Puntuación no guardada: esta frase ya no está en el servidor.',
+      'downloadReviewAudio': 'Descargar el audio de esta revisión',
+      'settingsAppearance': 'Apariencia',
+      'settingsAdvanced': 'Avanzado',
+      'themeSystem': 'Sistema',
+      'themeLight': 'Claro',
+      'themeDark': 'Oscuro',
+      'driveModeGenerating': 'Creando el audio del modo conducción…',
+      'driveModeSettingsSubtitle': 'Graba también tus propias frases, para escuchar con manos libres',
     },
   };
 }

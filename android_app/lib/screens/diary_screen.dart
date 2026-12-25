@@ -1,7 +1,15 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import '../l10n/app_localizations.dart';
 import '../services/api_service.dart';
+import '../services/diary_draft.dart';
+import '../services/generation_manager.dart';
 import '../services/local_db_service.dart';
+import '../services/sync_manager.dart';
+import '../utils/lesson_info.dart';
+import '../widgets/app_page.dart';
 import 'translation_attempt_screen.dart';
 
 class DiaryScreen extends StatefulWidget {
@@ -12,403 +20,398 @@ class DiaryScreen extends StatefulWidget {
 }
 
 class _DiaryScreenState extends State<DiaryScreen> {
-  DateTime _selectedDate = DateTime.now();
+  DateTime _date = DateTime.now();
   final List<String> _sentences = [];
-  final _sentenceController = TextEditingController();
-  final _sentenceFocusNode = FocusNode();
+  final _input = TextEditingController();
+  final _inputFocus = FocusNode();
 
-  // Index of the sentence currently being edited inline (-1 = none)
+  // Index of the sentence being edited in place (-1 = none)
   int _editingIndex = -1;
   final _editController = TextEditingController();
 
   bool _saving = false;
-  bool _generating = false;
-  String? _generateLog;
-  int _logOffset = 0;
-  String? _error;
-  String? _successMessage;
-  List<String>? _savedSentences;
-  String? _savedDate;
 
-  // ── date picker ──────────────────────────────────────────────────────────────
+  /// What became of the last entry that was saved.
+  String? _message;
+  bool _messageIsWarning = false;
+  ({String date, List<String> sentences})? _saved;
 
-  Future<void> _pickDate() async {
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _selectedDate,
-      firstDate: DateTime(2020),
-      lastDate: DateTime.now(),
-    );
-    if (picked != null) {
-      setState(() {
-        _selectedDate = picked;
-        // Sentences are kept — date is just metadata for the entry being written.
-        _successMessage = null;
-        _error = null;
-        _editingIndex = -1;
-      });
-    }
+  /// Past days, newest first.  Null until the server has sent them.
+  List<Map<String, dynamic>>? _days;
+
+  @override
+  void initState() {
+    super.initState();
+    _restoreDraft();
+    _loadDays();
+    GenerationManager.instance.addListener(_onGenerationChanged);
   }
-
-  void _addSentence() {
-    final text = _sentenceController.text.trim();
-    if (text.isEmpty) return;
-    setState(() => _sentences.add(text));
-    _sentenceController.clear();
-    // Return focus to the text field so the user can keep typing.
-    _sentenceFocusNode.requestFocus();
-  }
-
-  void _removeSentence(int index) {
-    setState(() {
-      _sentences.removeAt(index);
-      if (_editingIndex == index) _editingIndex = -1;
-    });
-  }
-
-  void _startEditing(int index) {
-    _editController.text = _sentences[index];
-    setState(() => _editingIndex = index);
-  }
-
-  void _commitEdit(int index) {
-    final text = _editController.text.trim();
-    if (text.isNotEmpty) {
-      setState(() {
-        _sentences[index] = text;
-        _editingIndex = -1;
-      });
-    } else {
-      _cancelEdit();
-    }
-  }
-
-  void _cancelEdit() {
-    setState(() => _editingIndex = -1);
-  }
-
-  // ── save to server ────────────────────────────────────────────────────────────
-
-  Future<void> _saveEntry() async {
-    final l10n = AppLocalizations.of(context);
-    if (_sentences.isEmpty) {
-      setState(() => _error = l10n.diaryAddSentenceFirst);
-      return;
-    }
-    setState(() {
-      _saving = true;
-      _error = null;
-      _successMessage = null;
-    });
-    final dateStr =
-        '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
-    try {
-      await ApiService.addSentences(dateStr, List.from(_sentences));
-      // Also cache locally
-      final entryText = _sentences.map((s) => '- $s').join('\n');
-      await LocalDbService.saveDiaryContent('[$dateStr]\n$entryText');
-      final count = _sentences.length;
-      final savedSentencesCopy = List<String>.from(_sentences);
-      setState(() {
-        _successMessage = l10n.diaryEntrySaved(dateStr, count);
-        _sentences.clear();
-        _editingIndex = -1;
-        _savedSentences = savedSentencesCopy;
-        _savedDate = dateStr;
-      });
-    } catch (e) {
-      // Save locally even when offline — will be retried on next sync.
-      final entryText = _sentences.map((s) => '- $s').join('\n');
-      await LocalDbService.saveDiaryContent('[$dateStr]\n$entryText');
-      if (mounted) {
-        setState(() => _error = l10n.diarySavedLocally(e.toString()));
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  // ── generate lessons ─────────────────────────────────────────────────────────
-
-  Future<void> _generateLessons() async {
-    final l10n = AppLocalizations.of(context);
-    setState(() {
-      _generating = true;
-      _generateLog = '${l10n.diaryGenerationStarting}\n';
-      _logOffset = 0;
-      _error = null;
-    });
-    try {
-      await ApiService.triggerGenerate();
-      for (int i = 0; i < 120; i++) {
-        await Future.delayed(const Duration(seconds: 5));
-        final result = await ApiService.getGenerateStatus(offset: _logOffset);
-        final chunk = result['log'] as String;
-        _logOffset = result['offset'] as int;
-        if (chunk.isNotEmpty) {
-          setState(() => _generateLog = (_generateLog ?? '') + chunk);
-        }
-        if (result['done'] as bool) break;
-      }
-    } catch (e) {
-      setState(() => _error = l10n.diaryCouldNotConnect);
-    } finally {
-      if (mounted) setState(() => _generating = false);
-    }
-  }
-
-  // ── build ─────────────────────────────────────────────────────────────────────
 
   @override
   void dispose() {
-    _sentenceController.dispose();
-    _sentenceFocusNode.dispose();
+    GenerationManager.instance.removeListener(_onGenerationChanged);
+    _input.dispose();
+    _inputFocus.dispose();
     _editController.dispose();
     super.dispose();
   }
 
-  String get _dateLabel =>
-      '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
+  void _onGenerationChanged() {
+    if (GenerationManager.instance.phase == GenerationPhase.done) _loadDays();
+  }
+
+  Future<void> _loadDays() async {
+    try {
+      final days = await ApiService.getDiaryDays();
+      if (mounted) setState(() => _days = days);
+    } catch (_) {
+      // Offline, or an older server: the page works without the list.
+    }
+  }
+
+  // ── Draft ───────────────────────────────────────────────────────────────────
+
+  Future<void> _restoreDraft() async {
+    final draft = await DiaryDraft.load();
+    if (draft == null || !mounted) return;
+    setState(() {
+      _date = draft.date;
+      _sentences.insertAll(0, draft.sentences);
+      if (_input.text.isEmpty) _input.text = draft.typing;
+    });
+  }
+
+  void _saveDraft() => unawaited(DiaryDraft(
+          date: _date, sentences: List.of(_sentences), typing: _input.text)
+      .save());
+
+  void _changeDraft(VoidCallback change) {
+    setState(change);
+    _saveDraft();
+  }
+
+  Future<void> _pickDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _date,
+      firstDate: DateTime(2020),
+      lastDate: DateTime.now(),
+    );
+    if (picked != null) _changeDraft(() => _date = picked);
+  }
+
+  /// Moves the text in the input field to the list.
+  void _addSentence() {
+    final text = _input.text.trim();
+    if (text.isEmpty) return;
+    _input.clear();
+    _changeDraft(() {
+      _sentences.add(text);
+      _message = null;
+      _saved = null;
+    });
+  }
+
+  void _removeSentence(int index) => _changeDraft(() {
+        _sentences.removeAt(index);
+        _editingIndex = -1;
+      });
+
+  void _startEditing(int index) {
+    _commitEdit();
+    _editController.text = _sentences[index];
+    setState(() => _editingIndex = index);
+  }
+
+  /// An empty text leaves the sentence as it was.
+  void _commitEdit() {
+    if (_editingIndex < 0) return;
+    final text = _editController.text.trim();
+    _changeDraft(() {
+      if (text.isNotEmpty) _sentences[_editingIndex] = text;
+      _editingIndex = -1;
+    });
+  }
+
+  // ── Save ────────────────────────────────────────────────────────────────────
+
+  /// Sends an entry, or puts it in the outbox if the server can't be reached.
+  /// Returns whether it was sent; throws if the server refused it.
+  //
+  // Not part of _saveEntry on purpose: with a flag set inside its try block,
+  // dart2js (Flutter 3.44) mixed that flag up with the list of sentences.
+  Future<bool> _send(String date, List<String> sentences) async {
+    try {
+      await ApiService.addSentences(date, sentences);
+      return true;
+    } catch (e) {
+      final sessionEnded = e is ApiException && e.statusCode == 401;
+      if (sessionEnded || !SyncManager.canRetry(e)) rethrow;
+    }
+    await LocalDbService.queueDiaryEntry(date, sentences);
+    return false;
+  }
+
+  Future<void> _saveEntry() async {
+    final l10n = AppLocalizations.of(context);
+    _commitEdit();
+    _addSentence();
+    if (_sentences.isEmpty) {
+      _inputFocus.requestFocus();
+      setState(() {
+        _message = l10n.diaryAddSentenceFirst;
+        _messageIsWarning = true;
+      });
+      return;
+    }
+    setState(() {
+      _saving = true;
+      _message = null;
+      _saved = null;
+    });
+
+    final date = dateKey(_date);
+    final sentences = List.of(_sentences);
+    final bool sent;
+    try {
+      sent = await _send(date, sentences);
+    } catch (e) {
+      // The entry stays on the page, and in the draft.
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _message =
+            l10n.diaryNotSaved(e is ApiException ? e.message : e.toString());
+        _messageIsWarning = true;
+      });
+      return;
+    }
+
+    await DiaryDraft(date: _date).save(); // empty: removes the draft
+    if (sent) unawaited(GenerationManager.instance.start());
+    if (!mounted) return;
+    setState(() {
+      _saving = false;
+      _sentences.clear();
+      _date = DateTime.now();
+      _message = sent
+          ? l10n.diaryEntrySaved(sentences.length)
+          : l10n.diarySavedOffline;
+      _messageIsWarning = false;
+      _saved = (date: date, sentences: sentences);
+    });
+    _loadDays();
+  }
+
+  Future<void> _translateNow() async {
+    final saved = _saved!;
+    // Above the navigation bar: changing tabs would drop what was typed.
+    final done = await Navigator.of(context, rootNavigator: true)
+        .push<bool>(MaterialPageRoute(
+      builder: (_) => TranslationAttemptScreen(
+          date: saved.date, sentences: saved.sentences),
+    ));
+    if (done == true && mounted) setState(() => _saved = null);
+  }
+
+  // ── Build ───────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // ── Date selection ──────────────────────────────────────────────────
-          Card(
-            child: ListTile(
-              leading: const Icon(Icons.calendar_today, color: Colors.indigo),
-              title: Text(l10n.diaryDate),
-              subtitle: Text(_dateLabel,
-                  style: const TextStyle(fontWeight: FontWeight.bold)),
-              trailing: TextButton(
-                onPressed: _pickDate,
-                child: Text(l10n.changeButton),
-              ),
-            ),
+    final days = _days ?? const [];
+    return TabPage(
+      title: l10n.navDiary,
+      body: CustomScrollView(
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.all(16),
+            sliver: SliverToBoxAdapter(child: _buildEditor(l10n)),
           ),
-          const SizedBox(height: 12),
-
-          // ── Sentence input ──────────────────────────────────────────────────
-          Text(l10n.diarySentencesFor(_dateLabel),
-              style: Theme.of(context).textTheme.titleSmall),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: TextField(
-                  controller: _sentenceController,
-                  focusNode: _sentenceFocusNode,
-                  decoration: InputDecoration(
-                    hintText: l10n.diaryTypeSentenceHint,
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                    contentPadding:
-                        EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  ),
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _addSentence(),
-                ),
-              ),
-              const SizedBox(width: 8),
-              FilledButton.icon(
-                onPressed: _addSentence,
-                icon: const Icon(Icons.add, size: 18),
-                label: Text(l10n.addButton),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          // ── Sentence list ───────────────────────────────────────────────────
-          if (_sentences.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 8),
-              child: Text('No sentences yet.',
-                  style: TextStyle(color: Colors.grey)),
-            )
-          else
-            ListView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              itemCount: _sentences.length,
-              itemBuilder: (ctx, i) {
-                if (_editingIndex == i) {
-                  return _buildEditRow(i);
-                }
-                return Dismissible(
-                  key: ValueKey('$i-${_sentences[i]}'),
-                  direction: DismissDirection.endToStart,
-                  background: Container(
-                    alignment: Alignment.centerRight,
-                    padding: const EdgeInsets.only(right: 16),
-                    color: Colors.red.shade100,
-                    child: const Icon(Icons.delete, color: Colors.red),
-                  ),
-                  onDismissed: (_) => _removeSentence(i),
-                  child: ListTile(
-                    dense: true,
-                    leading: Text('${i + 1}.',
-                        style: const TextStyle(color: Colors.grey)),
-                    title: SelectableText(_sentences[i]),
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        IconButton(
-                          icon: const Icon(Icons.edit, size: 16),
-                          tooltip: l10n.editTooltip,
-                          onPressed: () => _startEditing(i),
-                        ),
-                        IconButton(
-                          icon: const Icon(Icons.close, size: 16),
-                          tooltip: l10n.removeTooltip,
-                          onPressed: () => _removeSentence(i),
-                        ),
-                      ],
-                    ),
-                  ),
-                );
-              },
+          if (days.isNotEmpty) ...[
+            SliverToBoxAdapter(child: _buildDaysHeader(l10n, days)),
+            SliverList.builder(
+              itemCount: days.length,
+              itemBuilder: (_, i) => _buildDayTile(l10n, days[i]),
             ),
-          const SizedBox(height: 12),
-
-          ElevatedButton.icon(
-            onPressed: _saving ? null : _saveEntry,
-            icon: _saving
-                ? const SizedBox(
-                    height: 16,
-                    width: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.cloud_upload),
-            label: Text(l10n.diarySaveToServer),
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.indigo,
-                foregroundColor: Colors.white),
-          ),
-          const SizedBox(height: 8),
-
-          // ── Success / Error messages ────────────────────────────────────────
-          if (_successMessage != null)
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.green.shade50,
-                border: Border.all(color: Colors.green.shade200),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(_successMessage!,
-                  style: TextStyle(color: Colors.green.shade800)),
-            ),
-          if (_savedSentences != null && _savedSentences!.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: FilledButton.icon(
-                onPressed: () {
-                  Navigator.of(context).push(MaterialPageRoute(
-                    builder: (_) => TranslationAttemptScreen(
-                      date: _savedDate!,
-                      sentences: _savedSentences!,
-                    ),
-                  ));
-                },
-                icon: const Icon(Icons.translate),
-                label: Text(l10n.translateNowButton),
-                style: FilledButton.styleFrom(
-                  backgroundColor: Colors.teal,
-                  foregroundColor: Colors.white,
-                ),
-              ),
-            ),
-          if (_error != null)
-            Container(
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: Colors.orange.shade50,
-                border: Border.all(color: Colors.orange.shade200),
-                borderRadius: BorderRadius.circular(6),
-              ),
-              child: Text(_error!,
-                  style: TextStyle(color: Colors.orange.shade900)),
-            ),
-
-          const Divider(height: 32),
-
-          // ── Generate Lessons ────────────────────────────────────────────────
-          ElevatedButton.icon(
-            onPressed: _generating ? null : _generateLessons,
-            icon: _generating
-                ? const SizedBox(
-                    height: 16,
-                    width: 16,
-                    child: CircularProgressIndicator(strokeWidth: 2))
-                : const Icon(Icons.play_arrow),
-            label: Text(l10n.diaryGenerateLessons),
-            style: ElevatedButton.styleFrom(
-                backgroundColor: Colors.green, foregroundColor: Colors.white),
-          ),
-
-          if (_generateLog != null) ...[
-            const SizedBox(height: 8),
-            Container(
-              height: 120,
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: Colors.grey.shade100,
-                border: Border.all(color: Colors.grey.shade300),
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: SingleChildScrollView(
-                reverse: true,
-                child: SelectableText(
-                  _generateLog!,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                ),
-              ),
-            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 16)),
           ],
         ],
       ),
     );
   }
 
-  Widget _buildEditRow(int index) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        children: [
-          Text('${index + 1}.',
-              style: const TextStyle(color: Colors.grey)),
-          const SizedBox(width: 8),
-          Expanded(
-            child: TextField(
-              controller: _editController,
-              autofocus: true,
-              decoration: const InputDecoration(
-                border: OutlineInputBorder(),
-                isDense: true,
-                contentPadding:
-                    EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              ),
-              textInputAction: TextInputAction.done,
-              onSubmitted: (_) => _commitEdit(index),
+  Widget _buildEditor(AppLocalizations l10n) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Text(l10n.diaryNewEntry,
+                  style: Theme.of(context).textTheme.titleMedium),
+            ),
+            TextButton.icon(
+              onPressed: _pickDate,
+              icon: const Icon(Icons.calendar_today, size: 18),
+              label: Text(DateUtils.isSameDay(_date, DateTime.now())
+                  ? l10n.today
+                  : formatDay(context, dateKey(_date))),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        for (var i = 0; i < _sentences.length; i++)
+          i == _editingIndex ? _buildEditRow(l10n) : _buildSentence(l10n, i),
+        TextField(
+          // Without a key, a sentence added above would replace the field and
+          // take the focus away.
+          key: const ValueKey('input'),
+          controller: _input,
+          focusNode: _inputFocus,
+          decoration: InputDecoration(
+            hintText: l10n.diaryTypeSentenceHint,
+            border: const OutlineInputBorder(),
+            suffixIcon: IconButton(
+              tooltip: l10n.addButton,
+              icon: const Icon(Icons.add),
+              onPressed: () {
+                _addSentence();
+                _inputFocus.requestFocus();
+              },
             ),
           ),
+          textCapitalization: TextCapitalization.sentences,
+          textInputAction: TextInputAction.done,
+          onChanged: (_) => _saveDraft(),
+          // Unlike onSubmitted, this keeps the focus: the user can write on.
+          onEditingComplete: _addSentence,
+        ),
+        if (_sentences.isEmpty) ...[
+          const SizedBox(height: 6),
+          Text(l10n.diaryHint, style: TextStyle(fontSize: 13, color: muted)),
+        ],
+        const SizedBox(height: 16),
+        FilledButton.icon(
+          onPressed: _saving ? null : _saveEntry,
+          style: FilledButton.styleFrom(minimumSize: const Size(0, 48)),
+          icon: _saving
+              ? const SizedBox.square(
+                  dimension: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.auto_awesome),
+          label: Text(l10n.diarySaveAndCreate),
+        ),
+        if (_message != null) ...[
+          const SizedBox(height: 12),
+          Notice(_message!, warning: _messageIsWarning),
+        ],
+        if (_saved != null) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: _translateNow,
+            icon: const Icon(Icons.translate),
+            label: Text(l10n.translateNowButton),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSentence(AppLocalizations l10n, int i) {
+    final muted = Theme.of(context).colorScheme.onSurfaceVariant;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Row(
+        children: [
+          Text('${i + 1}.', style: TextStyle(color: muted)),
+          const SizedBox(width: 8),
+          Expanded(child: Text(_sentences[i])),
           IconButton(
-            icon: const Icon(Icons.check, color: Colors.green),
-            tooltip: AppLocalizations.of(context).confirmTooltip,
-            onPressed: () => _commitEdit(index),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            tooltip: l10n.editTooltip,
+            onPressed: () => _startEditing(i),
           ),
           IconButton(
-            icon: const Icon(Icons.close, color: Colors.grey),
-            tooltip: 'Cancel',
-            onPressed: _cancelEdit,
+            icon: const Icon(Icons.close, size: 18),
+            tooltip: l10n.removeTooltip,
+            onPressed: () => _removeSentence(i),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildEditRow(AppLocalizations l10n) => Padding(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Row(
+          children: [
+            Expanded(
+              child: TextField(
+                controller: _editController,
+                autofocus: true,
+                decoration: const InputDecoration(
+                    border: OutlineInputBorder(), isDense: true),
+                textInputAction: TextInputAction.done,
+                onSubmitted: (_) => _commitEdit(),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.check),
+              tooltip: l10n.confirmTooltip,
+              onPressed: _commitEdit,
+            ),
+            IconButton(
+              icon: const Icon(Icons.close),
+              tooltip: l10n.cancelButton,
+              onPressed: () => setState(() => _editingIndex = -1),
+            ),
+          ],
+        ),
+      );
+
+  Widget _buildDaysHeader(
+      AppLocalizations l10n, List<Map<String, dynamic>> days) {
+    final missing = days.any((day) => day['has_lesson'] != true);
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(l10n.diaryPastDays,
+                style: Theme.of(context).textTheme.titleMedium),
+          ),
+          if (missing)
+            ListenableBuilder(
+              listenable: GenerationManager.instance,
+              builder: (_, __) => TextButton(
+                onPressed: GenerationManager.instance.isRunning
+                    ? null
+                    : GenerationManager.instance.start,
+                child: Text(l10n.diaryCreateMissing),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDayTile(AppLocalizations l10n, Map<String, dynamic> day) {
+    final date = day['date'] as String;
+    final title = day['title'] as String? ?? '';
+    final label = formatDay(context, date);
+    final count = l10n.sentenceCount(day['entry_count'] as int? ?? 0);
+    final hasLesson = day['has_lesson'] == true;
+    return ListTile(
+      title: Text(title.isEmpty ? label : title),
+      subtitle: Text([
+        if (title.isNotEmpty) label,
+        count,
+        if (!hasLesson) l10n.noLessonYet,
+      ].join('  ·  ')),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => context.push('/diary/day/$date'),
     );
   }
 }
