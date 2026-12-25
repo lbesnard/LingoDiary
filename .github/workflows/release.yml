@@ -18,7 +18,8 @@ permissions:
 
 jobs:
   bump:
-    runs-on: ubuntu-latest
+    # 24.04 is pinned: the exact Python versions below are not published for newer images
+    runs-on: ubuntu-24.04
     outputs:
       new_version: ${{ steps.bump.outputs.new_version }}
 
@@ -59,7 +60,8 @@ jobs:
           git push origin "v${{ steps.bump.outputs.new_version }}"
 
   build-wheel:
-    runs-on: ubuntu-latest
+    # 24.04 is pinned: the exact Python versions below are not published for newer images
+    runs-on: ubuntu-24.04
     needs: bump
 
     steps:

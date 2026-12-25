@@ -8,7 +8,8 @@ on:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # 24.04 is pinned: the exact Python versions below are not published for newer images
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version:
