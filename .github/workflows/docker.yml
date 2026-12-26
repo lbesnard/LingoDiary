@@ -1,0 +1,44 @@
+name: Docker image
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  docker:
+    # A release publishes this image: build it and start it like a user would.
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Clean up directories
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf "/usr/local/share/boost"
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+
+      - name: Build the image
+        run: docker build -t lingodiary:ci .
+
+      - name: Check the ML packages
+        run: docker run --rm --entrypoint python lingodiary:ci -c "import torch, whisper, spacy, ovos_tts_plugin_piper"
+
+      - name: Start it and look at it
+        run: |
+          mkdir -p "$RUNNER_TEMP/config" "$RUNNER_TEMP/data"
+          docker run -d --name lingodiary-ci --user "$(id -u):$(id -g)" -p 8083:8084 -e SECRET_KEY=ci-secret \
+            -v "$RUNNER_TEMP/config:/app/.config/lingoDiary" -v "$RUNNER_TEMP/data:/data" lingodiary:ci
+          for i in $(seq 1 30); do curl -fs -o /dev/null http://127.0.0.1:8083/ && break; sleep 2; done
+          curl -fs http://127.0.0.1:8083/ | grep -q flutter                                        # the web app is served
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8083/api/diary)" = 401   # and the API asks for a login
+
+      - name: Logs, when something failed
+        if: failure()
+        run: docker logs lingodiary-ci

@@ -7,7 +7,8 @@
 #
 # Run this ONLY when you need to upgrade the heavy ML packages
 # (torch, openai-whisper, spacy, piper-tts, ovos-tts-plugin-piper).
-# Normal app rebuilds: docker compose up --build -d  (no push needed)
+# Normal app rebuilds (no push needed):
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
 #
 # Usage:
 #   bash scripts/build_base.sh             # build + push latest
@@ -40,7 +41,7 @@ if [ "$PUSH" = true ]; then
     echo "==> Pushing ${REPO}:${TAG} to Docker Hub (~10 GB upload, be patient)..."
     docker push "${REPO}:${TAG}"
     echo ""
-    echo "Done! Normal app rebuilds (docker compose up --build) will be fast."
+    echo "Done! Normal app rebuilds (with docker-compose.build.yml) will be fast."
 else
     echo ""
     echo "Done! Run 'docker push ${REPO}:${TAG}' to push when ready."

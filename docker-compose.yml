@@ -1,8 +1,10 @@
 services:
-  # docker compose up --build -d
+  # docker compose pull && docker compose up -d
+  # The image is published by each release. To build it from this checkout instead:
+  #   docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
   lingo-diary:
-    build: .
-    image: lozzaroo/lingodiary
+    # LINGODIARY_VERSION=11.5.0 (in the shell or in .env) pins a release
+    image: ghcr.io/lbesnard/lingodiary:${LINGODIARY_VERSION:-latest}
     user: "1000:1000"
     ports:
       - 8083:8084
