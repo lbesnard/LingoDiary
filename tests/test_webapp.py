@@ -30,6 +30,7 @@ for _mod in (
     if _mod not in sys.modules:
         sys.modules[_mod] = MagicMock()
 
+import gzip  # noqa: E402
 import io  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
@@ -92,6 +93,48 @@ def tmp_user_dir(tmp_path):
         patch.object(webapp, "CONFIG_ROOT", str(tmp_path)),
     ):
         yield tmp_path
+
+
+# ── Web app files ──────────────────────────────────────────────────────────────
+
+
+class TestWebFiles:
+    BODY = b"console.log(1);" * 500
+
+    @pytest.fixture(autouse=True)
+    def web_build(self, tmp_path):
+        (tmp_path / "main.dart.js").write_bytes(self.BODY)
+        (tmp_path / "icon.png").write_bytes(self.BODY)
+        with patch.object(webapp, "_WEB_BUILD_DIR", str(tmp_path)):
+            yield tmp_path
+
+    def _get(self, client, path="/main.dart.js", **headers):
+        headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        return client.get(path, headers=headers)
+
+    def test_script_is_compressed(self, client):
+        r = self._get(client, Accept_Encoding="gzip, br")
+        assert r.headers["Content-Encoding"] == "gzip"
+        assert int(r.headers["Content-Length"]) == len(r.data) < len(self.BODY)
+        assert gzip.decompress(r.data) == self.BODY
+        assert "javascript" in r.content_type
+
+    def test_unchanged_script_is_not_sent_again(self, client):
+        etag = self._get(client, Accept_Encoding="gzip").headers["ETag"]
+        r = self._get(client, Accept_Encoding="gzip", If_None_Match=etag)
+        assert (r.status_code, r.data) == (304, b"")
+
+    def test_updated_script_is_sent(self, client, web_build):
+        self._get(client, Accept_Encoding="gzip")
+        (web_build / "main.dart.js").write_bytes(b"new")
+        r = self._get(client, Accept_Encoding="gzip")
+        assert gzip.decompress(r.data) == b"new"
+
+    def test_plain_when_not_accepted_or_already_compressed(self, client):
+        assert self._get(client).data == self.BODY
+        assert self._get(client, Accept_Encoding="gzip;q=0").data == self.BODY
+        r = self._get(client, "/icon.png", Accept_Encoding="gzip")
+        assert r.data == self.BODY
 
 
 # ── /api/login ─────────────────────────────────────────────────────────────────
@@ -166,6 +209,68 @@ class TestJwtMiddleware:
             headers={"Authorization": "Bearer not.a.valid.token"},
         )
         assert r.status_code == 401
+
+
+class TestLoginRenewal:
+    """A login stays valid while it is used, until the password changes."""
+
+    def _login(self, client, age=timedelta(0)) -> str:
+        """Log in, and return the token as if it had been issued [age] ago."""
+        r = client.post(
+            "/api/login", json={"username": TEST_USERNAME, "password": TEST_PASSWORD}
+        )
+        payload = jwt.decode(
+            r.get_json()["token"], JWT_SECRET, algorithms=[JWT_ALGORITHM]
+        )
+        payload["iat"] -= int(age.total_seconds())
+        payload["exp"] -= int(age.total_seconds())
+        return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+    def _get(self, client, token):
+        return client.get(
+            "/api/generate/status", headers={"Authorization": f"Bearer {token}"}
+        )
+
+    def test_new_token_is_not_renewed(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client))
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER not in r.headers
+
+    def test_used_token_is_renewed(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client, timedelta(days=60)))
+        assert r.status_code == 200
+        renewed = r.headers[webapp.RENEWED_TOKEN_HEADER]
+        payload = jwt.decode(renewed, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        assert payload["sub"] == TEST_USERNAME
+        assert payload["exp"] > time.time() + timedelta(days=89).total_seconds()
+        assert self._get(client, renewed).status_code == 200
+
+    def test_unused_login_ends(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client, timedelta(days=91)))
+        assert r.status_code == 401
+
+    def test_token_of_an_older_server_is_renewed(self, client, tmp_user_dir):
+        r = self._get(client, _mint_token())
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER in r.headers
+
+    def test_token_in_url_is_not_renewed(self, client, tmp_user_dir):
+        (tmp_user_dir / "output" / "a.mp3").write_bytes(b"x")
+        token = self._login(client, timedelta(days=60))
+        r = client.get(f"/api/sync/file/a.mp3?token={token}")
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER not in r.headers
+
+    @pytest.mark.parametrize("users", [{TEST_USERNAME: {"password": "new"}}, {}])
+    def test_new_password_or_removed_user_ends_login(self, client, tmp_user_dir, users):
+        token = self._login(client)
+        (tmp_user_dir / "users.yaml").write_text(yaml.dump({"users": users}))
+        assert self._get(client, token).status_code == 401
+
+    def test_unreadable_user_database_keeps_login(self, client, tmp_user_dir):
+        token = self._login(client)
+        (tmp_user_dir / "users.yaml").unlink()
+        assert self._get(client, token).status_code == 500
 
 
 # ── /api/generate/status ───────────────────────────────────────────────────────

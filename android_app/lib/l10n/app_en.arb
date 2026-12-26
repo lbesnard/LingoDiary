@@ -54,6 +54,8 @@
   "loginUsernameRequired": "Enter username",
   "loginPassword": "Password",
   "loginPasswordRequired": "Enter password",
+  "loginShowPassword": "Show password",
+  "loginHidePassword": "Hide password",
   "loginButton": "Login",
 
   "settingsTitle": "Settings",

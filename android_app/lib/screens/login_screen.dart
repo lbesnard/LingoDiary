@@ -19,6 +19,7 @@ class _LoginScreenState extends State<LoginScreen> {
   final _usernameController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _loading = false;
+  bool _showPassword = false;
   String? _error;
 
   @override
@@ -94,14 +95,16 @@ class _LoginScreenState extends State<LoginScreen> {
             constraints: const BoxConstraints(maxWidth: 420),
             child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
-            child: Form(
+            // Lets the password manager of the phone save and fill the login.
+            child: AutofillGroup(
+              child: Form(
               key: _formKey,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Image.asset(
-                    'assets/icon/app_icon.png',
+                    'assets/icon/app_logo.png',
                     width: 80,
                     height: 80,
                     fit: BoxFit.contain,
@@ -132,6 +135,9 @@ class _LoginScreenState extends State<LoginScreen> {
                       labelText: l10n.loginUsername,
                       border: OutlineInputBorder(),
                     ),
+                    autofillHints: const [AutofillHints.username],
+                    autocorrect: false,
+                    textInputAction: TextInputAction.next,
                     validator: (v) => (v == null || v.isEmpty)
                         ? l10n.loginUsernameRequired
                         : null,
@@ -142,8 +148,19 @@ class _LoginScreenState extends State<LoginScreen> {
                     decoration: InputDecoration(
                       labelText: l10n.loginPassword,
                       border: OutlineInputBorder(),
+                      suffixIcon: IconButton(
+                        icon: Icon(_showPassword
+                            ? Icons.visibility_off
+                            : Icons.visibility),
+                        tooltip: _showPassword
+                            ? l10n.loginHidePassword
+                            : l10n.loginShowPassword,
+                        onPressed: () =>
+                            setState(() => _showPassword = !_showPassword),
+                      ),
                     ),
-                    obscureText: true,
+                    obscureText: !_showPassword,
+                    autofillHints: const [AutofillHints.password],
                     textInputAction: TextInputAction.done,
                     onFieldSubmitted: (_) => _login(),
                     validator: (v) => (v == null || v.isEmpty)
@@ -169,6 +186,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   ),
                 ],
               ),
+            ),
             ),
           ),
           ),

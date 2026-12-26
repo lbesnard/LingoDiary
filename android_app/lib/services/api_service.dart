@@ -46,12 +46,25 @@ class ApiService {
   /// Throws [ApiException] unless the response is 200.  A 401 also clears the
   /// stored session so the app falls back to the login screen.
   static Future<void> _expectOk(http.Response resp, String fallback) async {
-    if (resp.statusCode == 200) return;
+    if (resp.statusCode == 200) return _saveRenewedToken(resp);
     if (resp.statusCode == 401) {
       await AuthService.clearSession();
       throw ApiException(401, 'Session expired. Please log in again.');
     }
     throw ApiException(resp.statusCode, _errorMessage(resp, fallback));
+  }
+
+  /// The server sends a new token now and then, so that a login that is in use
+  /// does not expire.
+  static Future<void> _saveRenewedToken(http.Response resp) async {
+    final renewed = resp.headers['x-renewed-token'];
+    final sent = resp.request?.headers['Authorization'];
+    if (renewed == null || sent == null) return;
+    try {
+      await AuthService.renewToken(sent.substring('Bearer '.length), renewed);
+    } catch (_) {
+      // The current token still works; a later answer renews it.
+    }
   }
 
   static Future<Map<String, String>> _authHeaders() async {

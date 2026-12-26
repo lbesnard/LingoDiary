@@ -34,6 +34,8 @@
   "loginUsernameRequired": "Entrez le nom d'utilisateur",
   "loginPassword": "Mot de passe",
   "loginPasswordRequired": "Entrez le mot de passe",
+  "loginShowPassword": "Afficher le mot de passe",
+  "loginHidePassword": "Masquer le mot de passe",
   "loginButton": "Connexion",
 
   "settingsTitle": "Paramètres",

@@ -31,8 +31,37 @@
 
   <title>lingodiary_app</title>
   <link rel="manifest" href="manifest.json">
+
+  <!-- Shown while the app downloads, until its first frame. -->
+  <style>
+    body { margin: 0; background: #fbf8ff; }
+    #loading {
+      position: fixed; inset: 0;
+      display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 24px;
+    }
+    #loading div {
+      width: 36px; height: 36px; box-sizing: border-box;
+      border: 4px solid #525b92; border-top-color: transparent;
+      border-radius: 50%; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    @media (prefers-color-scheme: dark) {
+      body { background: #131318; }
+      #loading div { border-color: #bbc3ff; border-top-color: transparent; }
+    }
+  </style>
 </head>
 <body>
+  <div id="loading" role="status" aria-label="LingoDiary">
+    <img src="icons/Icon-192.png" width="80" height="80" alt="">
+    <div></div>
+  </div>
+  <script>
+    window.addEventListener('flutter-first-frame', function () {
+      document.getElementById('loading').remove();
+    }, { once: true });
+  </script>
   <!--
     You can customize the "flutter_bootstrap.js" script.
     This is useful to provide a custom configuration to the Flutter loader

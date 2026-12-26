@@ -46,7 +46,8 @@ dependency_overrides:
 flutter:
   uses-material-design: true
   assets:
-    - assets/icon/app_icon.png
+    # A small copy of app_icon.png, which is too large to download for the login page.
+    - assets/icon/app_logo.png
 
 # Root-level configuration for the icon generator (2 spaces for children)
 flutter_launcher_icons:
