@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+import hashlib
+import hmac
 import logging
 import os
 import re
@@ -51,7 +53,11 @@ if _secret_key == "super-secret-key":
 app.secret_key = _secret_key
 JWT_SECRET = _secret_key
 JWT_ALGORITHM = "HS256"
-JWT_EXPIRY_HOURS = 24 * 7  # 7 days
+# A login ends when it is not used for this long: each token older than
+# JWT_RENEW_AFTER is replaced through the RENEWED_TOKEN_HEADER of a response.
+JWT_LIFETIME = timedelta(days=90)
+JWT_RENEW_AFTER = timedelta(days=1)
+RENEWED_TOKEN_HEADER = "X-Renewed-Token"
 
 # Bounded job queue — at most 2 queued jobs besides the one currently running.
 _job_queue: queue.Queue = queue.Queue(maxsize=2)
@@ -224,14 +230,45 @@ def _json_diary_backup(json_path: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _load_users() -> dict:
+    """Return the users by name.  Raises OSError or yaml.YAMLError."""
+    with open(USER_DB_FILE) as f_db:
+        return (yaml.safe_load(f_db) or {}).get("users") or {}
+
+
+def _stored_password(users: dict, username: str) -> str:
+    """Return the user's password hash, or "" when there is no such user."""
+    user = users.get(username)
+    return (user.get("password") or "") if isinstance(user, dict) else ""
+
+
+def _password_mark(stored: str) -> str:
+    """Tie a token to the password hash, so a new password ends old logins."""
+    return hmac.new(JWT_SECRET.encode(), stored.encode(), hashlib.sha256).hexdigest()
+
+
+def _create_token(username: str, stored: str) -> tuple[str, datetime]:
+    now = datetime.now(timezone.utc)
+    expiry = now + JWT_LIFETIME
+    payload = {
+        "sub": username,
+        "iat": now,
+        "exp": expiry,
+        "pwd": _password_mark(stored),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM), expiry
+
+
 def _jwt_required(f):
     """Decorator that validates a Bearer JWT token and injects user context."""
 
     @wraps(f)
     def decorated(*args, **kwargs):
         auth = request.headers.get("Authorization", "")
+        renewable = False
         if auth.startswith("Bearer "):
             token = auth[len("Bearer ") :]
+            renewable = True
         elif request.endpoint == "api_sync_file" and request.args.get("token"):
             # Only for media streaming (HTML5 audio can't set headers); accepting
             # tokens in the URL elsewhere would leak them into logs and proxies.
@@ -246,6 +283,19 @@ def _jwt_required(f):
             return jsonify({"error": "Invalid token"}), 401
 
         username = payload.get("sub")
+        try:
+            stored = _stored_password(_load_users(), username)
+        except (OSError, yaml.YAMLError):
+            # Not a 401: that would make the app drop a login that is still good.
+            app.logger.error(f"Cannot read user database {USER_DB_FILE}")
+            return jsonify({"error": "Server misconfigured"}), 500
+        # Tokens from servers that did not renew logins have no "pwd".
+        mark = payload.get("pwd")
+        if not stored or (
+            mark is not None and not hmac.compare_digest(mark, _password_mark(stored))
+        ):
+            return jsonify({"error": "Login no longer valid"}), 401
+
         user_config_path = os.path.join(CONFIG_ROOT, username, "config.yaml")
         if not os.path.exists(user_config_path):
             return jsonify({"error": "User config not found"}), 403
@@ -262,7 +312,12 @@ def _jwt_required(f):
         g.api_json_diary_path = config.get("json_diary_path") or os.path.join(
             g.api_output_folder, "diary.json"
         )
-        return f(*args, **kwargs)
+        response = app.make_response(f(*args, **kwargs))
+        age = time.time() - payload.get("iat", 0)
+        if renewable and age > JWT_RENEW_AFTER.total_seconds():
+            response.headers[RENEWED_TOKEN_HEADER] = _create_token(username, stored)[0]
+            response.headers["Cache-Control"] = "no-store"
+        return response
 
     return decorated
 
@@ -304,14 +359,12 @@ def api_login():
         return jsonify({"error": "Too many failed attempts. Try again later."}), 429
 
     try:
-        with open(USER_DB_FILE) as f_db:
-            users = (yaml.safe_load(f_db) or {}).get("users") or {}
-    except OSError:
+        users = _load_users()
+    except (OSError, yaml.YAMLError):
         app.logger.error(f"Cannot read user database {USER_DB_FILE}")
         return jsonify({"error": "Server misconfigured"}), 500
 
-    user = users.get(username)
-    stored = (user or {}).get("password", "") if isinstance(user, dict) else ""
+    stored = _stored_password(users, username)
     hashed = stored.encode() if stored else _DUMMY_HASH
     try:
         password_ok = bcrypt.checkpw(password.encode(), hashed) and bool(stored)
@@ -325,10 +378,7 @@ def api_login():
     if not os.path.exists(user_config_path):
         return jsonify({"error": "No config found for this user"}), 403
 
-    expiry = datetime.now(timezone.utc) + timedelta(hours=JWT_EXPIRY_HOURS)
-    token = jwt.encode(
-        {"sub": username, "exp": expiry}, JWT_SECRET, algorithm=JWT_ALGORITHM
-    )
+    token, expiry = _create_token(username, stored)
     return jsonify({"token": token, "expires_at": expiry.isoformat()})
 
 

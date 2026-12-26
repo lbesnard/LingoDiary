@@ -168,6 +168,68 @@ class TestJwtMiddleware:
         assert r.status_code == 401
 
 
+class TestLoginRenewal:
+    """A login stays valid while it is used, until the password changes."""
+
+    def _login(self, client, age=timedelta(0)) -> str:
+        """Log in, and return the token as if it had been issued [age] ago."""
+        r = client.post(
+            "/api/login", json={"username": TEST_USERNAME, "password": TEST_PASSWORD}
+        )
+        payload = jwt.decode(
+            r.get_json()["token"], JWT_SECRET, algorithms=[JWT_ALGORITHM]
+        )
+        payload["iat"] -= int(age.total_seconds())
+        payload["exp"] -= int(age.total_seconds())
+        return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
+
+    def _get(self, client, token):
+        return client.get(
+            "/api/generate/status", headers={"Authorization": f"Bearer {token}"}
+        )
+
+    def test_new_token_is_not_renewed(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client))
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER not in r.headers
+
+    def test_used_token_is_renewed(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client, timedelta(days=60)))
+        assert r.status_code == 200
+        renewed = r.headers[webapp.RENEWED_TOKEN_HEADER]
+        payload = jwt.decode(renewed, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+        assert payload["sub"] == TEST_USERNAME
+        assert payload["exp"] > time.time() + timedelta(days=89).total_seconds()
+        assert self._get(client, renewed).status_code == 200
+
+    def test_unused_login_ends(self, client, tmp_user_dir):
+        r = self._get(client, self._login(client, timedelta(days=91)))
+        assert r.status_code == 401
+
+    def test_token_of_an_older_server_is_renewed(self, client, tmp_user_dir):
+        r = self._get(client, _mint_token())
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER in r.headers
+
+    def test_token_in_url_is_not_renewed(self, client, tmp_user_dir):
+        (tmp_user_dir / "output" / "a.mp3").write_bytes(b"x")
+        token = self._login(client, timedelta(days=60))
+        r = client.get(f"/api/sync/file/a.mp3?token={token}")
+        assert r.status_code == 200
+        assert webapp.RENEWED_TOKEN_HEADER not in r.headers
+
+    @pytest.mark.parametrize("users", [{TEST_USERNAME: {"password": "new"}}, {}])
+    def test_new_password_or_removed_user_ends_login(self, client, tmp_user_dir, users):
+        token = self._login(client)
+        (tmp_user_dir / "users.yaml").write_text(yaml.dump({"users": users}))
+        assert self._get(client, token).status_code == 401
+
+    def test_unreadable_user_database_keeps_login(self, client, tmp_user_dir):
+        token = self._login(client)
+        (tmp_user_dir / "users.yaml").unlink()
+        assert self._get(client, token).status_code == 500
+
+
 # ── /api/generate/status ───────────────────────────────────────────────────────
 
 

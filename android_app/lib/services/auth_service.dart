@@ -25,6 +25,18 @@ class AuthService {
     }
   }
 
+  /// Replaces [oldToken] with the newer one that the server sent for it.  Does
+  /// nothing if the user signed out or signed in again in the meantime.
+  static Future<void> renewToken(String oldToken, String newToken) async {
+    if (await getToken() != oldToken) return;
+    if (kIsWeb) {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_tokenKey, newToken);
+    } else {
+      await _storage.write(key: _tokenKey, value: newToken);
+    }
+  }
+
   static Future<void> saveUsername(String username) async {
     if (kIsWeb) {
       final prefs = await SharedPreferences.getInstance();

@@ -46,6 +46,8 @@ class AppLocalizations {
   String get loginUsernameRequired => _t('loginUsernameRequired');
   String get loginPassword => _t('loginPassword');
   String get loginPasswordRequired => _t('loginPasswordRequired');
+  String get loginShowPassword => _t('loginShowPassword');
+  String get loginHidePassword => _t('loginHidePassword');
   String get loginButton => _t('loginButton');
   String get settingsTitle => _t('settingsTitle');
   String get settingsAccount => _t('settingsAccount');
@@ -298,6 +300,8 @@ class AppLocalizations {
       'loginUsernameRequired': 'Enter username',
       'loginPassword': 'Password',
       'loginPasswordRequired': 'Enter password',
+      'loginShowPassword': 'Show password',
+      'loginHidePassword': 'Hide password',
       'loginButton': 'Login',
       'settingsTitle': 'Settings',
       'settingsAccount': 'Account',
@@ -508,6 +512,8 @@ class AppLocalizations {
       'loginUsernameRequired': "Entrez le nom d'utilisateur",
       'loginPassword': 'Mot de passe',
       'loginPasswordRequired': 'Entrez le mot de passe',
+      'loginShowPassword': 'Afficher le mot de passe',
+      'loginHidePassword': 'Masquer le mot de passe',
       'loginButton': 'Connexion',
       'settingsTitle': 'Param\u00e8tres',
       'settingsAccount': 'Compte',
@@ -718,6 +724,8 @@ class AppLocalizations {
       'loginUsernameRequired': 'Introduce el nombre de usuario',
       'loginPassword': 'Contrase\u00f1a',
       'loginPasswordRequired': 'Introduce la contrase\u00f1a',
+      'loginShowPassword': 'Mostrar la contrase\u00f1a',
+      'loginHidePassword': 'Ocultar la contrase\u00f1a',
       'loginButton': 'Iniciar sesi\u00f3n',
       'settingsTitle': 'Ajustes',
       'settingsAccount': 'Cuenta',
