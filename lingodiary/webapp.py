@@ -110,16 +110,30 @@ def _start_job_worker():
 Thread(target=_start_job_worker, daemon=True).start()
 
 
+# Smaller answers fit in one network packet anyway.
+_GZIP_MIN_BYTES = 1000
+
+
+def _accepts(encoding: str) -> bool:
+    return request.accept_encodings[encoding] > 0
+
+
 @app.after_request
-def add_cache_headers(response):
-    """Add cache-control headers to prevent browser caching of API responses."""
+def finish_api_response(response):
+    """Keep API responses out of the browser cache, and compress their JSON."""
+    if not request.path.startswith("/api/"):
+        return response
     # API responses should not be cached by the browser to avoid stale data issues
-    if request.path.startswith("/api/"):
-        response.headers["Cache-Control"] = (
-            "no-cache, no-store, must-revalidate, max-age=0"
-        )
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "0"
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
+    if response.is_json and not response.is_streamed:
+        response.vary.add("Accept-Encoding")
+        body = response.get_data()
+        if len(body) >= _GZIP_MIN_BYTES and _accepts("gzip"):
+            # Level 5 takes about 1 ms for 100 KB, a tenth of the time it saves.
+            response.set_data(gzip.compress(body, compresslevel=5))
+            response.headers["Content-Encoding"] = "gzip"
     return response
 
 
@@ -138,6 +152,18 @@ def _gzipped(path: str, _mtime_ns: int) -> bytes:
         return gzip.compress(f.read(), compresslevel=6)
 
 
+def _brotli_copy(path: str) -> bytes | None:
+    """Return the .br file that the Docker build puts next to large files."""
+    try:
+        # brotli copies the time of the file, some versions without the fraction.
+        if int(os.stat(path + ".br").st_mtime) < int(os.stat(path).st_mtime):
+            return None  # left over from an older build
+        with open(path + ".br", "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
 def _send_web_file(subpath: str):
     """Send a file of the web build, compressed if the browser accepts it."""
     response = send_from_directory(_WEB_BUILD_DIR, subpath)
@@ -145,11 +171,17 @@ def _send_web_file(subpath: str):
         return response
     response.vary.add("Accept-Encoding")
     # 200 only: a 304 has no body, and a range counts uncompressed bytes.
-    if response.status_code == 200 and request.accept_encodings["gzip"] > 0:
-        path = os.path.join(_WEB_BUILD_DIR, subpath)
+    if response.status_code != 200:
+        return response
+    path = os.path.join(_WEB_BUILD_DIR, subpath)
+    # Browsers accept brotli over HTTPS only.
+    encoding, body = "br", _brotli_copy(path) if _accepts("br") else None
+    if body is None and _accepts("gzip"):
+        encoding, body = "gzip", _gzipped(path, os.stat(path).st_mtime_ns)
+    if body is not None:
         response.direct_passthrough = False
-        response.set_data(_gzipped(path, os.stat(path).st_mtime_ns))
-        response.headers["Content-Encoding"] = "gzip"
+        response.set_data(body)
+        response.headers["Content-Encoding"] = encoding
         response.headers.pop("Accept-Ranges", None)
         # Weak: the same tag also stands for the uncompressed file.
         response.set_etag(response.get_etag()[0], weak=True)
@@ -825,9 +857,9 @@ def api_lessons():
     result = []
     diary = None
     try:
-        from lingodiary.diary_json import load_diary_json
+        from lingodiary.diary_json import read_diary_json
 
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception:
         diary = None
 
@@ -943,7 +975,7 @@ def api_sync_lesson_manifest(base):
     """Manifest filtered to files belonging to a single lesson (by base name),
     including all primary variants and nested Drive Mode assets.
     """
-    from lingodiary.diary_json import VARIANTS, load_diary_json
+    from lingodiary.diary_json import VARIANTS, read_diary_json
 
     output_folder = g.api_output_folder
     root_real = os.path.realpath(output_folder)
@@ -962,7 +994,7 @@ def api_sync_lesson_manifest(base):
 
     # 2. Segment files referenced from diary.json for the matching day.
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
         for day in diary.diaries:
             original_path = day.lesson_audio_paths.get("original", "")
             day_base = (
@@ -998,13 +1030,13 @@ def api_sync_lesson_manifest(base):
 @_jwt_required
 def api_get_diary_json():
     """Return the full diary JSON for the authenticated user."""
-    from lingodiary.diary_json import load_diary_json
+    from lingodiary.diary_json import read_diary_json
 
     json_path = g.api_json_diary_path
     if not os.path.exists(json_path):
         return jsonify({"diaries": []})
     try:
-        diary = load_diary_json(json_path)
+        diary = read_diary_json(json_path)
         return jsonify(diary.to_dict())
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
@@ -1014,11 +1046,11 @@ def api_get_diary_json():
 @_jwt_required
 def api_diary_day(date):
     """Return the complete Day object for a given date (all variants, all entries, title, etc.)."""
-    from lingodiary.diary_json import load_diary_json, get_day
+    from lingodiary.diary_json import read_diary_json, get_day
 
     date_slash = date.replace("-", "/")
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
@@ -1053,7 +1085,7 @@ def api_post_diary_json():
 @_jwt_required
 def api_lesson_entries(date, variant):
     """Return entries list with audio timings for a given date and variant."""
-    from lingodiary.diary_json import load_diary_json, get_day
+    from lingodiary.diary_json import read_diary_json, get_day
 
     from lingodiary.diary_json import VARIANTS
 
@@ -1063,7 +1095,7 @@ def api_lesson_entries(date, variant):
     # Normalise date to YYYY/MM/DD
     date_slash = date.replace("-", "/")
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
@@ -1163,13 +1195,13 @@ def api_lesson_score():
 def api_home():
     """Dashboard: stats + recent + recommended lesson."""
     from lingodiary.diary_json import (
-        load_diary_json,
+        read_diary_json,
         compute_stats,
         get_due_entries,
     )
 
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
@@ -1226,11 +1258,11 @@ def api_home():
 @_jwt_required
 def api_stats():
     """Review statistics.  ``utc_offset`` (minutes) sets where a day starts."""
-    from lingodiary.diary_json import compute_review_stats, load_diary_json
+    from lingodiary.diary_json import compute_review_stats, read_diary_json
 
     offset = _int_arg("utc_offset", 0, -14 * 60, 14 * 60)
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
         return jsonify(compute_review_stats(diary, g.api_json_diary_path, offset))
     except Exception as exc:
         app.logger.error(f"api_stats error: {exc}")
@@ -1241,10 +1273,10 @@ def api_stats():
 @_jwt_required
 def api_diary_days():
     """Every diary day, newest first, without the sentences."""
-    from lingodiary.diary_json import load_diary_json
+    from lingodiary.diary_json import read_diary_json
 
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception as exc:
         app.logger.error(f"api_diary_days error: {exc}")
         return jsonify({"error": "Could not load diary"}), 500
@@ -1272,7 +1304,7 @@ def api_sentences_due():
     from lingodiary.diary_json import (
         VARIANTS,
         get_due_entries,
-        load_diary_json,
+        read_diary_json,
         preview_intervals,
     )
 
@@ -1282,7 +1314,7 @@ def api_sentences_due():
         return jsonify({"error": f"variant must be one of {list(VARIANTS)}"}), 400
 
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
     except Exception as exc:
         return jsonify({"error": str(exc)}), 500
 
@@ -1505,13 +1537,13 @@ def api_get_config():
 @_jwt_required
 def api_get_lesson_last_reviewed(date):
     """Get the last_reviewed timestamp for a specific lesson date."""
-    from lingodiary.diary_json import load_diary_json, get_day
+    from lingodiary.diary_json import read_diary_json, get_day
 
     # Normalize date to YYYY/MM/DD
     date_slash = date.replace("-", "/")
 
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
         day = get_day(diary, date_slash)
         if day is None:
             return jsonify({"error": "Lesson not found"}), 404
@@ -1565,12 +1597,12 @@ def api_update_lesson_last_reviewed(date):
 @_jwt_required
 def api_recently_studied_lessons():
     """Get the 10 most recently studied lessons (by last_reviewed timestamp)."""
-    from lingodiary.diary_json import load_diary_json
+    from lingodiary.diary_json import read_diary_json
 
     limit = _int_arg("limit", 10, 1, 200)
 
     try:
-        diary = load_diary_json(g.api_json_diary_path)
+        diary = read_diary_json(g.api_json_diary_path)
 
         # Filter days that have been reviewed and sort by last_reviewed desc
         reviewed_days = [day for day in diary.diaries if day.last_reviewed is not None]
@@ -1598,7 +1630,14 @@ def api_recently_studied_lessons():
 def main():
     # The Werkzeug debugger allows remote code execution: opt-in only (FLASK_DEBUG=1).
     debug = os.getenv("FLASK_DEBUG", "").lower() in ("1", "true", "yes")
-    app.run(debug=debug, use_reloader=False, host="0.0.0.0", port=8084)
+    if debug:
+        app.run(debug=True, use_reloader=False, host="0.0.0.0", port=8084)
+        return
+    # Flask's own server opens a new connection for each request, which costs a
+    # round trip or more each time.  One process: the job queue is in memory.
+    from waitress import serve
+
+    serve(app, host="0.0.0.0", port=8084, threads=8)
 
 
 if __name__ == "__main__":

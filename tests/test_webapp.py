@@ -47,7 +47,13 @@ import yaml  # noqa: E402
 # ── Set SECRET_KEY before importing webapp (module raises if missing) ──────────
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
 
-from lingodiary import webapp  # noqa: E402  (must follow env var set)
+from lingodiary import diary_json, webapp  # noqa: E402  (must follow env var set)
+from lingodiary.diary_json import (  # noqa: E402
+    DiaryDay,
+    DiaryJson,
+    Sentence,
+    save_diary_json,
+)
 from lingodiary.webapp import JWT_ALGORITHM, JWT_SECRET, app  # noqa: E402
 
 # ── Helpers ────────────────────────────────────────────────────────────────────
@@ -130,11 +136,76 @@ class TestWebFiles:
         r = self._get(client, Accept_Encoding="gzip")
         assert gzip.decompress(r.data) == b"new"
 
+    def test_brotli_copy_is_used_until_it_is_older_than_the_script(
+        self, client, web_build
+    ):
+        copy = web_build / "main.dart.js.br"
+        copy.write_bytes(b"brotli")
+        os.utime(web_build / "main.dart.js", (1000.5, 1000.5))
+        os.utime(copy, (1000, 1000))
+        r = self._get(client, Accept_Encoding="gzip, br")
+        assert (r.headers["Content-Encoding"], r.data) == ("br", b"brotli")
+        assert self._get(client, Accept_Encoding="gzip").headers[
+            "Content-Encoding"
+        ] == ("gzip")
+        os.utime(copy, (1, 1))
+        r = self._get(client, Accept_Encoding="gzip, br")
+        assert r.headers["Content-Encoding"] == "gzip"
+
     def test_plain_when_not_accepted_or_already_compressed(self, client):
         assert self._get(client).data == self.BODY
         assert self._get(client, Accept_Encoding="gzip;q=0").data == self.BODY
         r = self._get(client, "/icon.png", Accept_Encoding="gzip")
         assert r.data == self.BODY
+
+
+# ── Speed of the API ───────────────────────────────────────────────────────────
+
+
+class TestApiSpeed:
+    @pytest.fixture
+    def auth_headers(self):
+        return {"Authorization": f"Bearer {_mint_token()}"}
+
+    @pytest.fixture
+    def diary(self, tmp_user_dir):
+        path = tmp_user_dir / "diary.json"
+        days = [
+            DiaryDay(date=f"2026/01/{d:02}", title="A day out", entries=[Sentence()])
+            for d in range(1, 29)
+        ]
+        save_diary_json(DiaryJson(diaries=days), path)
+        return path
+
+    def test_large_json_is_compressed(self, client, auth_headers, diary):
+        plain = client.get("/api/diary/days", headers=auth_headers)
+        assert "Content-Encoding" not in plain.headers
+        r = client.get(
+            "/api/diary/days", headers={**auth_headers, "Accept-Encoding": "gzip"}
+        )
+        assert r.headers["Content-Encoding"] == "gzip"
+        assert "Accept-Encoding" in r.headers["Vary"]
+        assert int(r.headers["Content-Length"]) == len(r.data) < len(plain.data)
+        assert gzip.decompress(r.data) == plain.data
+
+    def test_small_json_is_not_compressed(self, client, auth_headers, tmp_user_dir):
+        r = client.get(
+            "/api/diary/days", headers={**auth_headers, "Accept-Encoding": "gzip"}
+        )
+        assert "Content-Encoding" not in r.headers
+
+    def test_diary_is_parsed_once_until_it_changes(self, client, auth_headers, diary):
+        load = diary_json.load_diary_json
+        with patch.object(diary_json, "load_diary_json", side_effect=load) as spy:
+            for url in ("/api/home", "/api/lessons", "/api/diary/days"):
+                assert client.get(url, headers=auth_headers).status_code == 200
+            assert spy.call_count == 1
+            changed = load(diary)
+            changed.diaries[0].title = "Changed"
+            save_diary_json(changed, diary)
+            r = client.get("/api/diary/days", headers=auth_headers)
+            assert "Changed" in [d["title"] for d in r.get_json()["days"]]
+            assert spy.call_count == 2
 
 
 # ── /api/login ─────────────────────────────────────────────────────────────────

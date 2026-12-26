@@ -25,6 +25,7 @@ bcrypt = "4.3.0"
 pydub = ">=0.25.1"
 numpy = ">=1.24.0,<2.0.0"
 PyJWT = ">=2.8.0"
+waitress = ">=3.0.2"
 
 # Heavy ML packages — installed via pip in the Docker base stage.
 # In Docker: poetry install --without ml (they're already in system Python).

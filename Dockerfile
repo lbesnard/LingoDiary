@@ -49,6 +49,7 @@ RUN mkdir -p /app/.local && chown -R 1000:1000 /app/.local
 FROM debian:bookworm-slim AS flutter-web
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
+  brotli \
   ca-certificates \
   curl \
   git \
@@ -84,7 +85,8 @@ COPY --chown=flutteruser:flutteruser android_app/web/ ./web/
 COPY --chown=flutteruser:flutteruser android_app/assets/ ./assets/
 
 RUN git config --global --add safe.directory /opt/flutter && \
-  flutter build web --release --no-wasm-dry-run
+  flutter build web --release --no-wasm-dry-run && \
+  brotli --best build/web/main.dart.js
 
 # ── Stage 3: app — lightweight deps + source code ────────────────────────────
 # Rebuilt on every poetry.lock or source change, but stays fast because

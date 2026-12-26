@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:http/http.dart' as http;
 import 'package:path_provider/path_provider.dart';
 import 'api_service.dart';
 import 'auth_service.dart';
@@ -82,8 +83,11 @@ class SyncService {
     return audioUri(relPath);
   }
 
+  /// Most files are small, so a download mainly waits for the server's answer.
+  static const _parallelDownloads = 4;
+
   /// Downloads files in [manifest] that are missing or older than the server
-  /// copy.  Updates [onProgressCount] as it goes.
+  /// copy, a few at a time.  Updates [onProgressCount] as it goes.
   /// Returns the number of newly downloaded files.
   static Future<int> _syncManifest(
     List<Map<String, dynamic>> manifest, {
@@ -92,35 +96,51 @@ class SyncService {
   }) async {
     final dir = await _localOutputDir();
     final total = manifest.length;
+    int next = 0;
     int checked = 0;
     int downloaded = 0;
+    bool failed = false;
+    final client = http.Client();
 
-    for (final entry in manifest) {
-      if (isCancelled != null && isCancelled()) break;
-      checked++;
+    Future<void> sync(Map<String, dynamic> entry) async {
       final relPath = entry['path'] as String;
       final serverMtime = (entry['mtime'] as num).toDouble();
       final localFile = File('${dir.path}/$relPath');
 
-      bool needsDownload = true;
       if (await localFile.exists()) {
         final localMtime = (await localFile.lastModified()).millisecondsSinceEpoch / 1000.0;
-        if (localMtime >= serverMtime) needsDownload = false;
+        if (localMtime >= serverMtime) return;
       }
 
-      if (needsDownload) {
-          final resp = await ApiService.downloadFile(relPath);
-        if (resp.statusCode == 200) {
-          await localFile.parent.create(recursive: true);
-          // Write to a temp file first so an interrupted download never
-          // leaves a truncated mp3 that looks "up to date" by mtime.
-          final tmp = File('${localFile.path}.part');
-          await tmp.writeAsBytes(resp.bodyBytes, flush: true);
-          await tmp.rename(localFile.path);
-          downloaded++;
+      final resp = await ApiService.downloadFile(relPath, client: client);
+      if (resp.statusCode != 200) return;
+      await localFile.parent.create(recursive: true);
+      // Write to a temp file first so an interrupted download never
+      // leaves a truncated mp3 that looks "up to date" by mtime.
+      final tmp = File('${localFile.path}.part');
+      await tmp.writeAsBytes(resp.bodyBytes, flush: true);
+      await tmp.rename(localFile.path);
+      downloaded++;
+    }
+
+    // Takes the next file from the list until none is left.
+    Future<void> worker() async {
+      while (next < total && !failed && !(isCancelled?.call() ?? false)) {
+        final entry = manifest[next++];
+        try {
+          await sync(entry);
+        } catch (_) {
+          failed = true; // stops the other workers too
+          rethrow;
         }
+        onProgressCount?.call(++checked, total);
       }
-      onProgressCount?.call(checked, total);
+    }
+
+    try {
+      await Future.wait(List.generate(_parallelDownloads, (_) => worker()));
+    } finally {
+      client.close();
     }
     return downloaded;
   }
