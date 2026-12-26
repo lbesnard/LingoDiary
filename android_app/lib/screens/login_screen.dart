@@ -104,7 +104,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Image.asset(
-                    'assets/icon/app_icon.png',
+                    'assets/icon/app_logo.png',
                     width: 80,
                     height: 80,
                     fit: BoxFit.contain,

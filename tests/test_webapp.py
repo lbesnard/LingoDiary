@@ -30,6 +30,7 @@ for _mod in (
     if _mod not in sys.modules:
         sys.modules[_mod] = MagicMock()
 
+import gzip  # noqa: E402
 import io  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
@@ -92,6 +93,48 @@ def tmp_user_dir(tmp_path):
         patch.object(webapp, "CONFIG_ROOT", str(tmp_path)),
     ):
         yield tmp_path
+
+
+# ── Web app files ──────────────────────────────────────────────────────────────
+
+
+class TestWebFiles:
+    BODY = b"console.log(1);" * 500
+
+    @pytest.fixture(autouse=True)
+    def web_build(self, tmp_path):
+        (tmp_path / "main.dart.js").write_bytes(self.BODY)
+        (tmp_path / "icon.png").write_bytes(self.BODY)
+        with patch.object(webapp, "_WEB_BUILD_DIR", str(tmp_path)):
+            yield tmp_path
+
+    def _get(self, client, path="/main.dart.js", **headers):
+        headers = {k.replace("_", "-"): v for k, v in headers.items()}
+        return client.get(path, headers=headers)
+
+    def test_script_is_compressed(self, client):
+        r = self._get(client, Accept_Encoding="gzip, br")
+        assert r.headers["Content-Encoding"] == "gzip"
+        assert int(r.headers["Content-Length"]) == len(r.data) < len(self.BODY)
+        assert gzip.decompress(r.data) == self.BODY
+        assert "javascript" in r.content_type
+
+    def test_unchanged_script_is_not_sent_again(self, client):
+        etag = self._get(client, Accept_Encoding="gzip").headers["ETag"]
+        r = self._get(client, Accept_Encoding="gzip", If_None_Match=etag)
+        assert (r.status_code, r.data) == (304, b"")
+
+    def test_updated_script_is_sent(self, client, web_build):
+        self._get(client, Accept_Encoding="gzip")
+        (web_build / "main.dart.js").write_bytes(b"new")
+        r = self._get(client, Accept_Encoding="gzip")
+        assert gzip.decompress(r.data) == b"new"
+
+    def test_plain_when_not_accepted_or_already_compressed(self, client):
+        assert self._get(client).data == self.BODY
+        assert self._get(client, Accept_Encoding="gzip;q=0").data == self.BODY
+        r = self._get(client, "/icon.png", Accept_Encoding="gzip")
+        assert r.data == self.BODY
 
 
 # ── /api/login ─────────────────────────────────────────────────────────────────

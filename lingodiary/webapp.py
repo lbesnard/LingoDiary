@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import gzip
 import hashlib
 import hmac
 import logging
@@ -7,7 +8,7 @@ import re
 import traceback
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 import queue
 import time
@@ -126,6 +127,35 @@ def add_cache_headers(response):
 _WEB_BUILD_DIR = os.path.join(os.path.dirname(__file__), "..", "web_build")
 
 
+# The app is several MB of these; the images and fonts are compressed already.
+_GZIP_SUFFIXES = (".html", ".js", ".json", ".wasm")
+
+
+@lru_cache(maxsize=32)
+def _gzipped(path: str, _mtime_ns: int) -> bytes:
+    """Return the compressed file, kept in memory until the file changes."""
+    with open(path, "rb") as f:
+        return gzip.compress(f.read(), compresslevel=6)
+
+
+def _send_web_file(subpath: str):
+    """Send a file of the web build, compressed if the browser accepts it."""
+    response = send_from_directory(_WEB_BUILD_DIR, subpath)
+    if not subpath.endswith(_GZIP_SUFFIXES):
+        return response
+    response.vary.add("Accept-Encoding")
+    # 200 only: a 304 has no body, and a range counts uncompressed bytes.
+    if response.status_code == 200 and request.accept_encodings["gzip"] > 0:
+        path = os.path.join(_WEB_BUILD_DIR, subpath)
+        response.direct_passthrough = False
+        response.set_data(_gzipped(path, os.stat(path).st_mtime_ns))
+        response.headers["Content-Encoding"] = "gzip"
+        response.headers.pop("Accept-Ranges", None)
+        # Weak: the same tag also stands for the uncompressed file.
+        response.set_etag(response.get_etag()[0], weak=True)
+    return response
+
+
 @app.route("/")
 @app.route("/<path:subpath>")
 def serve_flutter_web(subpath=""):
@@ -134,11 +164,11 @@ def serve_flutter_web(subpath=""):
         return jsonify({"error": "Not found"}), 404
     full = os.path.realpath(os.path.join(_WEB_BUILD_DIR, subpath))
     if subpath and os.path.isfile(full):
-        return send_from_directory(_WEB_BUILD_DIR, subpath)
+        return _send_web_file(subpath)
     # For unknown paths (SPA routes) serve index.html so go_router handles it.
     index = os.path.join(_WEB_BUILD_DIR, "index.html")
     if os.path.isfile(index):
-        return send_from_directory(_WEB_BUILD_DIR, "index.html")
+        return _send_web_file("index.html")
     # Fallback: no web build present, return 404 with a helpful message.
     return "Flutter web build not found. Run 'flutter build web' in android_app/.", 404
 

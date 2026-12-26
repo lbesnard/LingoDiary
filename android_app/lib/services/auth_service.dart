@@ -1,4 +1,5 @@
-import 'package:flutter/foundation.dart' show ValueNotifier, kIsWeb;
+import 'package:flutter/foundation.dart'
+    show ValueNotifier, debugPrint, kIsWeb, visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -7,6 +8,11 @@ class AuthService {
   static const _tokenKey = 'jwt_token';
   static const _serverUrlKey = 'server_url';
   static const _usernameKey = 'username';
+
+  /// The token once it is read: the secure storage of a phone is slow, and every
+  /// page and request needs the token.  Not used on web.
+  @visibleForTesting
+  static String? cachedToken;
 
   /// Changes each time the session is cleared.
   static final sessionEnded = ValueNotifier<int>(0);
@@ -20,6 +26,7 @@ class AuthService {
       await prefs.setString(_serverUrlKey, serverUrl);
     } else {
       await _storage.write(key: _tokenKey, value: token);
+      cachedToken = token;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_serverUrlKey, serverUrl);
     }
@@ -34,6 +41,7 @@ class AuthService {
       await prefs.setString(_tokenKey, newToken);
     } else {
       await _storage.write(key: _tokenKey, value: newToken);
+      cachedToken = newToken;
     }
   }
 
@@ -69,7 +77,13 @@ class AuthService {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString(_tokenKey);
     }
-    return _storage.read(key: _tokenKey);
+    if (cachedToken != null) return cachedToken;
+    try {
+      return cachedToken = await _storage.read(key: _tokenKey);
+    } catch (e) {
+      debugPrint('Cannot read the login: $e');
+      return null; // the login page
+    }
   }
 
   /// Clears JWT token (and username) but keeps server_url and cached data.
@@ -83,6 +97,7 @@ class AuthService {
       } catch (_) {}
     } else {
       await _storage.delete(key: _tokenKey);
+      cachedToken = null;
       await _storage.delete(key: _usernameKey);
       final prefs = await SharedPreferences.getInstance();
       await prefs.remove(_usernameKey);

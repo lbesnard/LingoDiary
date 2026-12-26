@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart' show kIsWeb, defaultTargetPlatform;
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:flutter/material.dart';
@@ -22,14 +24,19 @@ import 'services/auth_service.dart';
 import 'services/sync_manager.dart';
 import 'theme.dart';
 
-void main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-    await WakelockPlus.enable();
+    // Not awaited: the first frame does not need it.
+    unawaited(WakelockPlus.enable().catchError(
+        (Object e) => debugPrint('Cannot keep the screen on: $e')));
   }
-  await AppSettings.instance.load();
   SyncManager.instance.startConnectivityWatch();
-  runApp(const LingoDiaryApp());
+  // The secure storage of a phone can be slow, so load behind a spinner.
+  runApp(StartGate(
+    ready: Future.wait([AppSettings.instance.load(), AuthService.getToken()]),
+    child: const LingoDiaryApp(),
+  ));
 }
 
 final _router = GoRouter(
@@ -82,6 +89,38 @@ final _router = GoRouter(
 /// The main pages replace each other without an animation.
 GoRouterPageBuilder _tab(Widget child) =>
     (_, state) => NoTransitionPage(key: state.pageKey, child: child);
+
+/// Shows the logo and a spinner until [ready] has finished, then [child].
+class StartGate extends StatelessWidget {
+  final Future<void> ready;
+  final Widget child;
+  const StartGate({super.key, required this.ready, required this.child});
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+        future: ready,
+        builder: (context, snapshot) =>
+            snapshot.connectionState == ConnectionState.done
+                ? child
+                : MaterialApp(
+                    theme: buildTheme(Brightness.light),
+                    darkTheme: buildTheme(Brightness.dark),
+                    home: Scaffold(
+                      body: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Image.asset('assets/icon/app_logo.png',
+                                width: 80, height: 80),
+                            const SizedBox(height: 24),
+                            const CircularProgressIndicator(),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+      );
+}
 
 class LingoDiaryApp extends StatelessWidget {
   const LingoDiaryApp({super.key});
