@@ -15,7 +15,7 @@ Create a `docker-compose.yml` anywhere on your machine:
 ```yaml
 services:
   lingo-diary:
-    image: lozzaroo/lingodiary
+    image: ghcr.io/lbesnard/lingodiary:latest # or a release, e.g. :11.5.0
     ports:
       - 8083:8084
     volumes:
@@ -159,7 +159,7 @@ Only needed if you want to modify the code. The first build is slow (compiles Py
 ```bash
 git clone https://github.com/lbesnard/LingoDiary.git
 cd LingoDiary
-docker compose up --build -d
+docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
 ```
 
 To build the Android APK locally:
