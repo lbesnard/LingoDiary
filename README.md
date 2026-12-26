@@ -142,7 +142,11 @@ Open `http://localhost:8083` in your browser and log in. Write diary entries, tr
 
 ## Android app
 
-Download the latest APK from the [Releases](../../releases) tab and install it on your phone.
+<a href="https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/lbesnard/LingoDiary"><img src="https://raw.githubusercontent.com/ImranR98/Obtainium/main/assets/graphics/badge_obtainium.png" height="60" alt="Get it on Obtainium"/></a>
+
+With [Obtainium](https://github.com/ImranR98/Obtainium) installed on your phone, tap the badge to add LingoDiary and get updates from each new release.
+
+Or download the latest APK from the [Releases](../../releases) tab and install it on your phone.
 
 Open the app, and enter your server URL (e.g. `http://192.168.1.x:8083`). Log in with your username and password.
 
