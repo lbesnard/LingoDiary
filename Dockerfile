@@ -6,8 +6,8 @@
 # To also publish this as a standalone image for faster CI/CD:
 #   bash scripts/build_base.sh
 
-# 3.10 required for piper
-FROM python:3.10.1 AS base
+# 3.10 required for piper. Bookworm: the Debian 11 packages are gone from the Debian mirrors.
+FROM python:3.10-bookworm AS base
 
 ENV POETRY_VERSION=2.3.3
 ENV POETRY_HOME=/opt/poetry

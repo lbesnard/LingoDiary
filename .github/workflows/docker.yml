@@ -41,4 +41,4 @@ jobs:
 
       - name: Logs, when something failed
         if: failure()
-        run: docker logs lingodiary-ci
+        run: docker logs lingodiary-ci || true
