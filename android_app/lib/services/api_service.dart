@@ -120,11 +120,14 @@ class ApiService {
     return List<Map<String, dynamic>>.from(data['manifest'] as List);
   }
 
-  static Future<http.Response> downloadFile(String relPath) async {
+  /// Pass one [client] for many files, to use the same connections for all.
+  static Future<http.Response> downloadFile(String relPath,
+      {http.Client? client}) async {
     final base = await _baseUrl();
     final headers = await _authHeaders();
     final encoded = '$base/api/sync/file/${encodePath(relPath)}';
-    return http.get(Uri.parse(encoded), headers: headers).timeout(const Duration(minutes: 2));
+    return (client?.get ?? http.get)(Uri.parse(encoded), headers: headers)
+        .timeout(const Duration(minutes: 2));
   }
 
   static Future<List<Map<String, dynamic>>> getLessonManifest(String lessonBase) async {
@@ -208,16 +211,16 @@ class ApiService {
 
   /// Fetch the complete Day object for a given date (all variants, all entries, title, etc.).
   /// [date] in YYYY-MM-DD or YYYY/MM/DD format.
-  static Future<Map<String, dynamic>> getDayData(String date) async {
+  /// Pass one [client] for many days, to use the same connection for all.
+  static Future<Map<String, dynamic>> getDayData(String date,
+      {http.Client? client}) async {
     final base = await _baseUrl();
     final headers = await _authHeaders();
     final dateFmt = date.replaceAll('/', '-');
-    final resp = await http
-        .get(
-          Uri.parse('$base/api/diary/day/$dateFmt'),
-          headers: headers,
-        )
-        .timeout(_timeout);
+    final resp = await (client?.get ?? http.get)(
+      Uri.parse('$base/api/diary/day/$dateFmt'),
+      headers: headers,
+    ).timeout(_timeout);
     await _expectOk(resp, 'Failed to get day data');
     return jsonDecode(resp.body) as Map<String, dynamic>;
   }

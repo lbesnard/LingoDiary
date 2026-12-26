@@ -303,18 +303,21 @@ class SyncManager extends ChangeNotifier {
 
   /// Best effort: a lesson's text is loaded again when it is opened.
   Future<void> _cacheText(Future<List<String>> Function() dates) async {
+    final client = http.Client();
     try {
       for (final date in await dates()) {
         if (_cancelled) return;
         try {
           await LocalDbService.saveDayCache(
-              date, await ApiService.getDayData(date));
+              date, await ApiService.getDayData(date, client: client));
         } catch (e) {
           debugPrint('SyncManager: no text for $date: $e');
         }
       }
     } catch (e) {
       debugPrint('SyncManager: could not list the lessons: $e');
+    } finally {
+      client.close();
     }
   }
 

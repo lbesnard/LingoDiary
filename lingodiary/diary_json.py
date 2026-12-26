@@ -363,6 +363,34 @@ def load_diary_json(path: str | Path) -> DiaryJson:
         return DiaryJson.from_dict(json.load(f))
 
 
+# The last diary read, by path, with the file state that it was read from.
+_READ_CACHE: dict[str, tuple[tuple, DiaryJson]] = {}
+_READ_CACHE_LOCK = threading.Lock()
+
+
+def read_diary_json(path: str | Path) -> DiaryJson:
+    """Like load_diary_json, but keeps the result until the file changes.
+
+    Parsing a large diary takes most of the time of an API request.  The result
+    is shared between requests: never modify it, use load_diary_json for that.
+    """
+    key = os.path.realpath(str(path))
+    with _READ_CACHE_LOCK:
+        try:
+            stat = os.stat(key)
+        except OSError:
+            _READ_CACHE.pop(key, None)
+            return load_diary_json(key)
+        # Every save replaces the file, so the inode changes too.
+        state = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
+        cached = _READ_CACHE.get(key)
+        if cached is None or cached[0] != state:
+            # Only one diary at a time: a large one takes tens of MB.
+            _READ_CACHE.clear()
+            cached = _READ_CACHE[key] = (state, load_diary_json(key))
+        return cached[1]
+
+
 _LOCKS: dict[str, threading.RLock] = {}
 _LOCKS_GUARD = threading.Lock()
 
@@ -404,8 +432,7 @@ def _merge_user_state(diary: DiaryJson, on_disk: DiaryJson) -> None:
         added = [
             e
             for e in disk_day.entries
-            if e.index not in mem_indexes
-            and e.input_language_sentence not in mem_texts
+            if e.index not in mem_indexes and e.input_language_sentence not in mem_texts
         ]
         if added:
             day.entries.extend(added)
