@@ -31,9 +31,11 @@ for _mod in (
         sys.modules[_mod] = MagicMock()
 
 import gzip  # noqa: E402
+import http.client  # noqa: E402
 import io  # noqa: E402
 import os  # noqa: E402
 import tempfile  # noqa: E402
+import threading  # noqa: E402
 import time  # noqa: E402
 from datetime import datetime, timedelta  # noqa: E402
 from pathlib import Path  # noqa: E402
@@ -42,7 +44,9 @@ from unittest.mock import patch  # noqa: E402
 import bcrypt  # noqa: E402
 import jwt  # noqa: E402
 import pytest  # noqa: E402
+import waitress  # noqa: E402
 import yaml  # noqa: E402
+from werkzeug.middleware.proxy_fix import ProxyFix  # noqa: E402
 
 # ── Set SECRET_KEY before importing webapp (module raises if missing) ──────────
 os.environ.setdefault("SECRET_KEY", "test-secret-key-for-pytest-only")
@@ -206,6 +210,33 @@ class TestApiSpeed:
             r = client.get("/api/diary/days", headers=auth_headers)
             assert "Changed" in [d["title"] for d in r.get_json()["days"]]
             assert spy.call_count == 2
+
+
+# ── Web server ─────────────────────────────────────────────────────────────────
+
+
+def test_server_passes_on_the_address_from_a_proxy(monkeypatch):
+    """TRUST_PROXY needs X-Forwarded-For, which waitress drops by default."""
+    monkeypatch.delenv("FLASK_DEBUG", raising=False)
+    with patch("waitress.serve") as serve:
+        webapp.main()
+    options = {**serve.call_args.kwargs, "host": "127.0.0.1", "port": 0}
+
+    def show_address(environ, start_response):
+        start_response("200 OK", [("Content-Type", "text/plain")])
+        return [environ["REMOTE_ADDR"].encode()]
+
+    server = waitress.create_server(ProxyFix(show_address, x_for=1), **options)
+    threading.Thread(target=server.run, daemon=True).start()
+    try:
+        connection = http.client.HTTPConnection(
+            "127.0.0.1", server.effective_port, timeout=5
+        )
+        connection.request("GET", "/", headers={"X-Forwarded-For": "203.0.113.7"})
+        assert connection.getresponse().read() == b"203.0.113.7"
+        connection.close()
+    finally:
+        server.close()
 
 
 # ── /api/login ─────────────────────────────────────────────────────────────────

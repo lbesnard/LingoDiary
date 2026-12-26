@@ -1637,7 +1637,15 @@ def main():
     # round trip or more each time.  One process: the job queue is in memory.
     from waitress import serve
 
-    serve(app, host="0.0.0.0", port=8084, threads=8)
+    serve(
+        app,
+        host="0.0.0.0",
+        port=8084,
+        threads=8,
+        # Otherwise X-Forwarded-For is gone before TRUST_PROXY can use it.  The
+        # app ignores the header when TRUST_PROXY is not set.
+        clear_untrusted_proxy_headers=False,
+    )
 
 
 if __name__ == "__main__":
