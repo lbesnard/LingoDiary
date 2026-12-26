@@ -28,9 +28,10 @@ WORKDIR /app
 # Heavy ML packages installed into system Python — pinned so this layer
 # is only invalidated when YOU deliberately change one of these lines.
 RUN pip install --no-cache-dir \
-  "torch==2.6.0" \
-  "torchaudio==2.6.0" \
-  --index-url https://download.pytorch.org/whl/cpu
+  "torch==2.6.0+cpu" \
+  "torchaudio==2.6.0+cpu" \
+  --index-url https://download.pytorch.org/whl/cpu \
+  --extra-index-url https://pypi.org/simple
 
 RUN pip install --no-cache-dir \
   "openai-whisper @ git+https://github.com/openai/whisper.git@main"
